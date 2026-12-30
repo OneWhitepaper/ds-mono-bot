@@ -25,6 +25,8 @@ import {
   type CachedApk,
 } from './app-update-native'
 
+declare const __DEV__: boolean
+
 export type AppUpdatePhase =
   | 'idle'
   | 'checking'

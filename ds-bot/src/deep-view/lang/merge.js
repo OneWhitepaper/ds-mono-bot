@@ -63,7 +63,7 @@ function gcUnreachable(order, merged, asts, roots) {
       }
     }
   }
-  for (const id of [...order]) {
+  for (const id of order.slice()) {
     if (reachable.has(id)) continue;
     merged.delete(id);
     order.splice(order.indexOf(id), 1);

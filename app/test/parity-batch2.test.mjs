@@ -166,18 +166,15 @@ runInNewContext(outputFiles[0].text, sandbox)
 const {
   MarkdownText,
   Modal,
-  JsonBlock,
   markdownUrlTransform,
   tokenizeUserText,
   decodeSessionRefPayload,
   UserMessageText,
   DesktopQueueDock,
   buildSessionRows,
-  buildSessionRowParts,
   isBareHandoffTurn,
   SessionTranscript,
   ImageLightbox,
-  ToolImageThumb,
   defaultImageFilename,
   copyImageSource,
   ChangesReview,
@@ -192,7 +189,6 @@ const {
   getCachedScrollPosition,
   clearScrollPositionCache,
   ClassicFeedbackActions,
-  ClassicFeedbackDialog,
   ensureLanguage,
 } = sandbox.module.exports
 

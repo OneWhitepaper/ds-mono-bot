@@ -85,7 +85,6 @@ function createHarness() {
       if (!(i in active.s)) active.s[i] = { current: init }
       return active.s[i]
     },
-    useId: () => 'id-1',
     useMemo(fn, deps) {
       const i = active.i++
       const prev = active.s[i]

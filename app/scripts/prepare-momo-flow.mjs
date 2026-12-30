@@ -145,6 +145,12 @@ async function adaptDesktop(source) {
     files.push(path)
   }
   git('add', '--', ...files)
+  if (process.platform !== 'win32') {
+    // Bun makes the target of the workspace's toonflow-mcp bin executable on POSIX.
+    const mcpBin = 'packages/mcp/src/stdio.ts'
+    await chmod(join(source, mcpBin), 0o755)
+    git('update-index', '--chmod=+x', '--', mcpBin)
+  }
 }
 
 async function build(source, stage) {
@@ -169,7 +175,8 @@ async function build(source, stage) {
     '--external', '@firecrawl/anydoc-wasm', '--external', 'just-bash',
     '--define', 'process.env.appVersion:' + JSON.stringify(version),
     '--outdir', join(source, 'build/server'))
-  execFileSync('git', ['-c', 'core.autocrlf=false', 'diff', '--exit-code', '--quiet'], { cwd: source, windowsHide: true })
+  execFileSync('git', ['-c', 'core.autocrlf=false', 'diff', '--exit-code', '--name-status'],
+    { cwd: source, windowsHide: true, stdio: 'inherit' })
   execFileSync('git', ['-c', 'core.autocrlf=false', 'archive', '--format=tar.gz', '--prefix=Toonflow-app/',
     '-o', join(stage, 'Toonflow-app.tar.gz'), revision], { cwd: source, windowsHide: true })
   // Bun creates node.exe and bun.exe aliases beside the compiler for build scripts.

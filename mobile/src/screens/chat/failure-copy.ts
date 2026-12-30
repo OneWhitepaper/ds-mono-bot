@@ -66,7 +66,7 @@ const NEW_PART_CODES = new Set([
   'INVALID_REPLAY_STATE',
 ])
 
-export function blockedActions(blocked: { code: string; provider?: string }, _provider: string): { key: boolean; topUp: boolean; newPart: boolean; keyLabel: string } {
+export function blockedActions(blocked: { code: string; provider?: string }): { key: boolean; topUp: boolean; newPart: boolean; keyLabel: string } {
   return {
     key: ['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH'].includes(blocked.code),
     topUp: (blocked.code === 'QUOTA' && blocked.provider === 'deepseek-official') || blocked.code === 'ACCOUNT_QUOTA',

@@ -52,7 +52,7 @@ const isMain = (team: TeamState | null, id: string) => mainsOf(team).has(id)
 // The last segment of a host path, Windows or POSIX; a root keeps its own spelling.
 const folderName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
-function useWrite(navigation: any) {
+function useWrite() {
   const { call } = useTeam()
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -106,7 +106,7 @@ function useOpenWhenListed(navigation: any) {
 export function BotDetails({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, refresh } = useTeam()
-  const { run, once, error, busy } = useWrite(navigation)
+  const { run, once, error, busy } = useWrite()
   const shown = useContext(MarksShown)
   const avatarBottom = useRef(0)
   const scrollY = useRef(0)
@@ -319,7 +319,7 @@ function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null;
 export function BotEdit({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, once, error, busy } = useWrite(navigation)
+  const { run, once, error, busy } = useWrite()
   const [photoError, setPhotoError] = useState('')
   const [open, opening] = useOpenWhenListed(navigation)
   // What is still being typed goes with the Bot, not after it.
@@ -431,7 +431,7 @@ function PickGrid({ columns, ids, name, picked, disabled = false, onPick, draw }
 export function NewBot({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { once, error, busy } = useWrite(navigation)
+  const { once, error, busy } = useWrite()
   const [name, setName] = useState('')
   const [shape, setShape] = useState('star')
   const [color, setColor] = useState('blue')
@@ -537,7 +537,7 @@ export function GroupDetails({ route, navigation }: any) {
 export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
-  const { run, once, error, busy } = useWrite(navigation)
+  const { run, once, error, busy } = useWrite()
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
@@ -668,7 +668,7 @@ export function GroupSettings({ route, navigation }: any) {
 export function NewGroup({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { once, error, busy } = useWrite(navigation)
+  const { once, error, busy } = useWrite()
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [admin, setAdmin] = useState<string | null>(null)
   const bots = team?.bots ?? []
@@ -727,13 +727,12 @@ export function Memory({ route, navigation }: any) {
   const { p } = useTheme()
   const { call } = useTeam()
   const id = String(route.params?.id ?? '')
-  const name = String(route.params?.name ?? '')
   const isGroup = route.params?.group === true
   const [view, setView] = useState<{ summary?: { text?: string; at?: number } | string | null; entries?: { scope: string; topic: string | null; text: string; added?: string | null; by?: string | null; source?: string | null }[]; error?: string | null } | null>(null)
   const [asking, setAsking] = useState(false)
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<string | null>(null)
-  const { run, once, error, clear, busy } = useWrite(navigation)
+  const { run, once, error, clear, busy } = useWrite()
   // `was` is the entry's text as it was opened, which names it to the computer with its topic; none for a new one.
   const [editor, setEditor] = useState<{ was: string | null; scope: string; topic: string; text: string } | null>(null)
   const words = useRef<ComponentRef<typeof TextInput>>(null)
@@ -829,7 +828,7 @@ const whenText = (task: { kind: string; time?: string; everySeconds?: number; mi
 export function Schedules({ route, navigation }: any) {
   const { p } = useTheme()
   const { call } = useTeam()
-  const { run, once, error, busy: adding } = useWrite(navigation)
+  const { run, once, error, busy: adding } = useWrite()
   const botId = String(route.params?.botId ?? '')
   const sessionId = String(route.params?.sessionId ?? '')
   const [tasks, setTasks] = useState<{ id: string; botId?: string; sessionId: string; title: string; prompt?: string; kind: string; status: string; time?: string; everySeconds?: number; weekdays?: number[]; expression?: string; scheduledAt?: string }[]>([])
@@ -933,7 +932,7 @@ export function Folder({ route, navigation }: any) {
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const { call, team } = useTeam()
-  const { once, error, busy } = useWrite(navigation)
+  const { once, error, busy } = useWrite()
   // Read live: the computer can turn read-only while this page is open.
   const readOnly = Boolean(team?.readOnly)
   const [path, setPath] = useState(String(route.params?.current ?? ''))
@@ -1020,7 +1019,6 @@ export function Folder({ route, navigation }: any) {
 // ------------------------------------------------------------ Usage
 
 export function Usage({ route, navigation }: any) {
-  const { p } = useTheme()
   const { call } = useTeam()
   const botId = String(route.params?.botId ?? '')
   type Totals = { input: number; cacheRead?: number; cacheWrite?: number; output: number }
@@ -1107,7 +1105,7 @@ export function Computers({ navigation }: any) {
 export function Secrets({ navigation }: any) {
   const { p } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error } = useWrite()
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
   const secrets = (team as { secrets?: { name: string; description?: string; scope?: string | string[] }[] } | null)?.secrets ?? []
@@ -1170,7 +1168,7 @@ const styles = StyleSheet.create({
 interface BrowserFrame { mime: string; data: string; url?: string; title?: string }
 
 export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack: () => void } }) {
-  const { p, dark } = useTheme()
+  const { p } = useTheme()
   const { team, call } = useTeam()
   const active = useForegroundActive()
   const [frame, setFrame] = useState<BrowserFrame | null>(null)

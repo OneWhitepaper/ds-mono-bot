@@ -61257,7 +61257,7 @@ function Dialog({
   if (width !== void 0) dims.width = width;
   if (height !== void 0) dims.height = height;
   if (maxHeight !== void 0) dims.maxHeight = maxHeight;
-  const nodeStyle = { ...dataAttrs?.style ?? {}, ...anchorStyle(anchor) ?? {}, ...style ?? {}, ...dims };
+  const nodeStyle = { ...dataAttrs?.style, ...anchorStyle(anchor), ...style, ...dims };
   if (!hasMask && typeof effectiveLayer === "number") nodeStyle.zIndex = effectiveLayer;
   const dialogNode = (0, import_react41.createElement)(
     as,
@@ -74174,10 +74174,10 @@ ${text2}`, seq });
     for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id);
     for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id);
     for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id);
-    for (const id of [...evictedConfirmedSeqBySession.keys()]) if (!keep(id)) evictedConfirmedSeqBySession.delete(id);
-    for (const id of [...maxConfirmedUserSeqBySession.keys()]) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
-    for (const id of [...lastFeedReplySeq.keys()]) if (!keep(id)) lastFeedReplySeq.delete(id);
-    for (const id of [...lastGroupNoticeSeq.keys()]) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const id of evictedConfirmedSeqBySession.keys()) if (!keep(id)) evictedConfirmedSeqBySession.delete(id);
+    for (const id of maxConfirmedUserSeqBySession.keys()) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
+    for (const id of lastFeedReplySeq.keys()) if (!keep(id)) lastFeedReplySeq.delete(id);
+    for (const id of lastGroupNoticeSeq.keys()) if (!keep(id)) lastGroupNoticeSeq.delete(id);
     for (const id of liveRunning) if (!keep(id)) liveRunning.delete(id);
     for (const id of liveToolParts) {
       if (!keep(id)) {
@@ -74185,7 +74185,7 @@ ${text2}`, seq });
         onNoteLive?.(id, "tool", null);
       }
     }
-    for (const id of [...streamingReply]) {
+    for (const id of Array.from(streamingReply)) {
       if (!keep(id)) {
         streamingReply.delete(id);
         onNoteLive?.(id, "reply", null);
@@ -76428,7 +76428,7 @@ function rememberSession(key, session) {
 }
 function dropSession(tabKey, sessionId) {
   const own = (key) => key.endsWith(`${KEY_SEP}${tabKey}`) && (sessionId === void 0 || key.startsWith(`${sessionId}${KEY_SEP}`));
-  for (const key of [...sessions.keys()]) {
+  for (const key of Array.from(sessions.keys())) {
     if (own(key)) {
       sessions.get(key)?.stop();
       sessions.delete(key);
@@ -83261,7 +83261,7 @@ var createSpeechPlayer = (synthesize, { prefetch = 0, limit = 800 } = {}) => {
     const chunks = splitSpeech(text2, limit);
     if (chunks.length === 0) return "done";
     const lookahead = Math.max(0, Math.min(2, Math.floor(prefetch)));
-    const jobs2 = new Array(chunks.length);
+    const jobs2 = [];
     const ensureJob = (index) => {
       if (index >= chunks.length || jobs2[index] !== void 0 || own !== generation) return;
       jobs2[index] = startSynth(chunks[index], voice);
@@ -84217,7 +84217,7 @@ var version = 0;
 var notify = () => {
   version += 1;
   _syncSideApps();
-  for (const fn2 of [...listeners4]) fn2();
+  for (const fn2 of Array.from(listeners4)) fn2();
 };
 var subscribeSideApps = (fn2) => {
   if (typeof fn2 !== "function") return () => {
@@ -89556,7 +89556,7 @@ var SUMMARY_PART = 40;
 var SUMMARY_COUNT = 8;
 var TRUSTED_IMAGE = /^https:\/\/[^\s]+$/i;
 var isTrustedImage = (value) => typeof value === "string" && TRUSTED_IMAGE.test(value);
-var WORKSPACE_IMAGE = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._\/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
+var WORKSPACE_IMAGE = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
 var isWorkspaceImage = (value) => typeof value === "string" && value.length <= 200 && !value.includes("\\") && !value.includes("\0") && WORKSPACE_IMAGE.test(value);
 var isImageSource = (value) => isTrustedImage(value) || isWorkspaceImage(value);
 var RESERVED = /* @__PURE__ */ new Set(["true", "false"]);
@@ -89721,7 +89721,7 @@ function autoLayoutFlow(nodes, edges, direction, groups) {
   const ids = nodes.map((item) => typeof item.id === "string" ? item.id : "");
   const indexById = new Map(ids.map((id, index) => [id, index]));
   const outgoing = Array.from({ length: nodes.length }, () => []);
-  const indegree = new Array(nodes.length).fill(0);
+  const indegree = Array.from({ length: nodes.length }, () => 0);
   const links = [];
   for (const edge of Array.isArray(edges) ? edges : []) {
     if (!isRecord3(edge)) continue;
@@ -89732,9 +89732,9 @@ function autoLayoutFlow(nodes, edges, direction, groups) {
     indegree[v] += 1;
     links.push([edge.source, edge.target]);
   }
-  const rank = new Array(nodes.length).fill(0);
+  const rank = Array.from({ length: nodes.length }, () => 0);
   const remaining = [...indegree];
-  const settled = new Array(nodes.length).fill(false);
+  const settled = Array.from({ length: nodes.length }, () => false);
   let processed = 0;
   while (processed < nodes.length) {
     const queue2 = [];
@@ -93176,7 +93176,7 @@ function gcUnreachable(order, merged, asts, roots) {
       }
     }
   }
-  for (const id of [...order]) {
+  for (const id of order.slice()) {
     if (reachable.has(id)) continue;
     merged.delete(id);
     order.splice(order.indexOf(id), 1);
@@ -93680,7 +93680,7 @@ function legacyAnswer(card, text2) {
 setDagre(dagre_esm_exports);
 
 // src/deep-view/workspace-image.js
-var WORKSPACE_IMAGE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._\/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
+var WORKSPACE_IMAGE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))[\p{L}\p{N}._-][\p{L}\p{N}._/-]*\.(?:png|jpe?g|gif|webp|avif)$/iu;
 var IMAGE_TYPES2 = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -93697,11 +93697,11 @@ var currentRead;
 var listeners5 = /* @__PURE__ */ new Set();
 var live = /* @__PURE__ */ new Set();
 function disposeWorkspaceImageResolvers() {
-  for (const resolver of [...live]) resolver.dispose();
+  for (const resolver of Array.from(live)) resolver.dispose();
 }
 function setWorkspaceImageReader(read2) {
   currentRead = read2;
-  for (const listener of [...listeners5]) listener();
+  for (const listener of Array.from(listeners5)) listener();
 }
 function getWorkspaceImageReader() {
   return currentRead;
@@ -94008,7 +94008,7 @@ function subscribeDocumentColorScheme(doc, listener) {
       const next = readDocumentColorScheme(doc);
       if (next === store.scheme) return;
       store.scheme = next;
-      for (const fn2 of [...store.listeners]) {
+      for (const fn2 of Array.from(store.listeners)) {
         try {
           fn2();
         } catch {
@@ -97414,7 +97414,7 @@ var parseNumericCell = (value) => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 var sameDefault = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-var RICH_MARKDOWN_CELL = /[*`\[_~]/;
+var RICH_MARKDOWN_CELL = /[*`[_~]/;
 function hasType(node, types) {
   return types.has(node.type) || Array.isArray(node.children) && node.children.some((child) => hasType(child, types));
 }
@@ -114806,7 +114806,7 @@ var quotaInFlight = /* @__PURE__ */ new Map();
 var quotaListeners = /* @__PURE__ */ new Set();
 var minSeqFor = (route) => Math.max(globalMinSeq, routeMinSeq.get(route) ?? 0);
 var notifyQuotaListeners = () => {
-  for (const listener of [...quotaListeners]) listener();
+  for (const listener of Array.from(quotaListeners)) listener();
 };
 var SILENT_UNSUPPORTED = /* @__PURE__ */ new Set(["not-signed-in", "api-key", "custom-provider"]);
 var quotaSilent = (result) => result?.status === "unsupported" && SILENT_UNSUPPORTED.has(result.unsupportedReason);
@@ -124215,8 +124215,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const readOnly = Boolean(roster?.readOnly);
   const phone = roster.phone ?? OFF2;
   const mode = effectiveMode(phone);
-  const ts = { ...DEFAULT_TS, ...phone.tailscale ?? {} };
-  const ssh = { ...DEFAULT_SSH, ...phone.ssh ?? {}, commands: { ...DEFAULT_SSH.commands, ...phone.ssh?.commands ?? {} } };
+  const ts = { ...DEFAULT_TS, ...phone.tailscale };
+  const ssh = { ...DEFAULT_SSH, ...phone.ssh, commands: { ...DEFAULT_SSH.commands, ...phone.ssh?.commands } };
   const cloudAuth = roster.cloudAuth ?? null;
   const cloudSignedIn = Boolean(cloudAuth?.signedIn && cloudAuth?.user);
   const dshAuth = phone.dshAuth ?? null;
@@ -140805,7 +140805,7 @@ function planRows(items, catalog) {
   return rows6;
 }
 var plain = (text2) => String(text2 ?? "").toLowerCase().trim();
-var LATIN = /^[\x00-\x7f]+$/;
+var LATIN = /^\p{ASCII}+$/u;
 var ASK = /^(?:please\s+)?(?:turn\s+(?:on|off)|switch\s+(?:on|off|to)|enable|disable|set|change|make|use|show|hide|open|add)\s+(?:(?:the|my)\s+)?/i;
 var FIGURE = /\s*\d[\d.]*\s*(?:%|px|像素|号|倍)?$/;
 var COMMON = /* @__PURE__ */ new Set(["system", "standard", "normal", "full", "off", "custom", "stable"]);
@@ -145243,7 +145243,7 @@ function snapshotStore(initial) {
     },
     set: (next) => {
       value = typeof next === "function" ? next(value) : next;
-      for (const listener of [...listeners7]) listener();
+      for (const listener of Array.from(listeners7)) listener();
     }
   };
 }
@@ -145921,7 +145921,7 @@ function installSettingsShell(ctx, { face: face3, actions, ui, held }) {
       } catch (error) {
         mirror2.dispose();
         dshOwnsShell = true;
-        for (const cleanup of [...companionCleanups]) cleanup();
+        for (const cleanup of Array.from(companionCleanups)) cleanup();
         console.warn("[ds-bot] DSH settings shell is on; MoMo bot settings show its own pages only", error);
         return () => {
         };
@@ -146877,7 +146877,7 @@ function lineDiff(before, after) {
   if (midA.length * midB.length > DIFF_CELLS) {
     rows6.push(...midA.map((line) => ({ kind: "removed", line })), ...midB.map((_, j) => added(j)));
   } else {
-    const keep = Array.from({ length: midA.length + 1 }, () => new Array(midB.length + 1).fill(0));
+    const keep = Array.from({ length: midA.length + 1 }, () => new Uint32Array(midB.length + 1));
     for (let i2 = midA.length - 1; i2 >= 0; i2--) {
       for (let j2 = midB.length - 1; j2 >= 0; j2--) {
         keep[i2][j2] = midA[i2] === midB[j2] ? keep[i2 + 1][j2 + 1] + 1 : Math.max(keep[i2 + 1][j2], keep[i2][j2 + 1]);
@@ -147841,7 +147841,7 @@ function normalizeTodoItems(todos) {
 }
 function hasActiveTodos(todos) {
   const items = normalizeTodoItems(todos);
-  return items.length > 0 && items.some((item) => item.status !== "completed");
+  return items.some((item) => item.status !== "completed");
 }
 function TodoIslandPod({ todos, open = false, onToggle }) {
   const items = normalizeTodoItems(todos);

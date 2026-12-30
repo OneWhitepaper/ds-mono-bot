@@ -1470,7 +1470,6 @@ export async function runReleaseMilestoneCheck({
   let openItems = []
   let releaseBlockerItems = []
   let gitClosingIssues = []
-  let gitRevertedShas = new Set()
   const verifiedClosingSet = new Set()
   const resolvedSet = new Set(
     [...(resolvedIssueNumbers || [])].map(Number).filter(n => Number.isSafeInteger(n) && n > 0),
@@ -1508,7 +1507,6 @@ export async function runReleaseMilestoneCheck({
       } = await import('./release-auto-fixes.mjs')
 
       const range = analyzeGitReleaseRange({ baseRef, headRef, repo, cwd })
-      gitRevertedShas = range.revertedShas
       const collected = await collectClosingIssuesForRelease({
         baseRef,
         headRef,

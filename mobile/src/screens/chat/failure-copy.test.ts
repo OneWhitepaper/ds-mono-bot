@@ -203,25 +203,25 @@ test('the phone card reads a cut JSON message and a removed profile like the des
 
 test('blockedActions enables key, topUp, and newPart appropriately', () => {
   setLang('en')
-  assert.deepEqual(blockedActions({ code: 'LOCAL_AGENT_QUOTA', provider: 'local-antigravity' }, 'local-antigravity'), {
+  assert.deepEqual(blockedActions({ code: 'LOCAL_AGENT_QUOTA', provider: 'local-antigravity' }), {
     key: false,
     topUp: false,
     newPart: false,
     keyLabel: 'Enter the key again',
   })
-  assert.deepEqual(blockedActions({ code: 'MISSING_CREDENTIAL', provider: 'openai' }, 'openai'), {
+  assert.deepEqual(blockedActions({ code: 'MISSING_CREDENTIAL', provider: 'openai' }), {
     key: true,
     topUp: false,
     newPart: false,
     keyLabel: 'Enter API key',
   })
-  assert.deepEqual(blockedActions({ code: 'QUOTA', provider: 'deepseek-official' }, 'deepseek-official'), {
+  assert.deepEqual(blockedActions({ code: 'QUOTA', provider: 'deepseek-official' }), {
     key: false,
     topUp: true,
     newPart: false,
     keyLabel: 'Enter the key again',
   })
-  assert.deepEqual(blockedActions({ code: 'CONTEXT_WINDOW_EXCEEDED', provider: 'deepseek-official' }, 'deepseek-official'), {
+  assert.deepEqual(blockedActions({ code: 'CONTEXT_WINDOW_EXCEEDED', provider: 'deepseek-official' }), {
     key: false,
     topUp: false,
     newPart: true,

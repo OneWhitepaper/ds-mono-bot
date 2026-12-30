@@ -190,8 +190,6 @@ const makeSession = (partition = 'default') => {
   return Object.assign(new EventEmitter(), {
     cookies: cookieJar,
     webRequest,
-    setPermissionRequestHandler() {},
-    setPermissionCheckHandler() {},
     setDevicePermissionHandler() {},
     setDisplayMediaRequestHandler() {},
     clearStorageData: async () => {},
@@ -520,8 +518,6 @@ export const screen = {
 
 export const systemPreferences = {
   getAnimationSettings: () => ({ prefersReducedMotion: true }),
-  getMediaAccessStatus: () => 'granted',
-  askForMediaAccess: async () => { throw new Error('Unexpected system microphone prompt') },
   // macOS reports the notification permission here; the shell reads it before showing.
   getNotificationSettings: () => ({ authorizationStatus: 'authorized' }),
   getMediaAccessStatus: () => state.microphoneStatus ?? 'granted',

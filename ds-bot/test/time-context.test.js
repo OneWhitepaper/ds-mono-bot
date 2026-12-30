@@ -164,6 +164,7 @@ test('trailing feature-pack delta is appended once after existing messages and p
     config: { timeRefreshIntervalMs: 600_000 },
     load: async () => {},
     isBotSession: id => id === 'bot-1',
+    // eslint-disable-next-line require-yield -- Opening an empty history can abort the active read.
     eventsBackwards: async function* () {
       if (abortDuringHistory) activeAbort?.abort()
     },

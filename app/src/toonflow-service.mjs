@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { posix, resolve } from 'node:path'
 import express from 'express'
@@ -21,8 +22,8 @@ if (!credential || !desktopOrigin || !dataDirectory) throw new Error('MoMo Flow 
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid MoMo Flow port.')
 
 setRuntimeHost('desktop')
-const { version, revision } = await Bun.file(resolve(import.meta.dirname, '../../upstream.json')).json()
 const root = resolve(import.meta.dirname, '../..')
+const { version, revision } = JSON.parse(await readFile(resolve(root, 'upstream.json'), 'utf8'))
 
 async function native(method, ...args) {
   const response = await fetch(desktopOrigin, {

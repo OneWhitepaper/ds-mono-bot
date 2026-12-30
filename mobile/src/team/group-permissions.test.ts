@@ -25,7 +25,7 @@ const OPTIONS = [
 
 function screen(
   team: Record<string, unknown>,
-  call = async (_name: string, _body: any): Promise<unknown> => ({}),
+  call: (name: string, body: any) => Promise<unknown> = async () => ({}),
   confirmDanger = (_confirm: string, _label: string, onConfirm: () => void) => onConfirm(),
 ) {
   const states: unknown[] = []

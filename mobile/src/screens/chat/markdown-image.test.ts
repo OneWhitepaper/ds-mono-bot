@@ -594,7 +594,7 @@ test('MarkdownImage lightbox passes cached knownRev when reopened for conditiona
       return previewEntry
     },
   })
-  const first = chat.render('charts/reopen.png', { sessionId: 's-reopen' })
+  chat.render('charts/reopen.png', { sessionId: 's-reopen' })
   await new Promise(resolve => setImmediate(resolve))
   const loadedTree = chat.render('charts/reopen.png', { sessionId: 's-reopen' })
   chat.open(loadedTree)

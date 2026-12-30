@@ -1,3 +1,5 @@
+import type * as NativeNotifications from './notifications-native.ts'
+
 export type BackgroundMode = 'off' | 'periodic' | 'instant'
 
 export interface UnifiedPushDistributor {
@@ -40,29 +42,22 @@ export type IosNotificationPermission = 'granted' | 'denied' | 'undetermined'
 export const isAndroidNotificationsAvailable = () => false
 export const isIosNotificationsAvailable = () => false
 export const ensureNotificationChannels = async () => {}
-export const refreshNotificationChannels = async (_locale: 'zh' | 'en') => {}
+export const refreshNotificationChannels: typeof NativeNotifications.refreshNotificationChannels = async () => {}
 export const areSystemNotificationsEnabled = async () => false
-export const setNativeUiState = async (_mounted: boolean, _foreground: boolean) => {}
-export const postNativeNotification = async (_payload: NativeNoticePayload) => false
-export const cancelNotificationTag = async (_tag: string) => {}
-export const openNotificationChannelSettings = async (_channel?: 'needs_you' | 'replies' | 'background' | 'live' | null) => {}
+export const setNativeUiState: typeof NativeNotifications.setNativeUiState = async () => {}
+export const postNativeNotification: typeof NativeNotifications.postNativeNotification = async () => false
+export const cancelNotificationTag: typeof NativeNotifications.cancelNotificationTag = async () => {}
+export const openNotificationChannelSettings: typeof NativeNotifications.openNotificationChannelSettings = async () => {}
 export const requestIgnoreBatteryOptimizations = async () => {}
 export const setBackgroundDeliveryConfig = async () => ({ serviceStarted: false, jobScheduled: false })
 export const updateBackgroundStatusText = async () => {}
 export const registerUnifiedPush = async () => {}
 export const unregisterUnifiedPush = async () => {}
 export const getBackgroundStatus = async (): Promise<BackgroundStatus | null> => null
-export const onUnifiedPushEvent = (_listener: (event: UnifiedPushEvent) => void) => () => {}
-export const onStopKeepalive = (_listener: () => void) => () => {}
+export const onUnifiedPushEvent: typeof NativeNotifications.onUnifiedPushEvent = () => () => {}
+export const onStopKeepalive: typeof NativeNotifications.onStopKeepalive = () => () => {}
 export const getIosNotificationPermission = async (): Promise<IosNotificationPermission | null> => null
 export const requestIosNotificationPermission = async () => false
-export const postIosLocalNotification = async (_params: {
-  id: string
-  title: string
-  body: string
-  publicBody: string
-  deepLink: string
-  urgent: boolean
-}) => false
-export const cancelIosLocalNotifications = async (_prefix: string) => {}
+export const postIosLocalNotification: typeof NativeNotifications.postIosLocalNotification = async () => false
+export const cancelIosLocalNotifications: typeof NativeNotifications.cancelIosLocalNotifications = async () => {}
 export const clearIosBadge = async () => {}

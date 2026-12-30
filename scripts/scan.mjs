@@ -25,6 +25,7 @@ const VENDORS = /\b(qwen|minimax|stepfun|kimi|moonshot|zhipu|glm|mimo|anthropic|
 // brand references; elsewhere they name model routes and can stay.
 const LOOK_FILES = /(^|\/)(src\/client\/(inks|characters|mark|themes|styles|avatar\/(models|outlines))\.js|dev\/characters\.mjs)$/
 const NOT_PUBLIC = /(^|[\s(`'"]|\.\.\/)(spec|research|backup|shots|attachments|workspace)\/|\.dsh-home/
+const GIT_PATCH_PATH = /^(?:diff --git a\/\S+ b\/\S+|--- a\/\S+|\+\+\+ b\/\S+)$/u
 // Migration code and its tests must name the legacy ids (old package name, old theme and
 // color keys) to move saved data over; there, and on lines that say "legacy" (旧版), old names stay.
 const LEGACY_FILES = /(^|\/)(src\/client\/storage\.js|src\/legacy\.mjs|test\/legacy[\w-]*\.test\.(?:js|mjs))$/
@@ -101,12 +102,14 @@ for (const file of files) {
   if (data.includes(0)) continue
   const lines = data.toString('utf8').split('\n')
   lines.forEach((line, index) => {
+    const isGitPatchPath = file.endsWith('.patch') && GIT_PATCH_PATH.test(line.trimEnd())
     let lineExtra = null
     const getExtra = () => (lineExtra ??= extraMatchInfo(line))
     for (const rule of TEXT_RULES) {
       if (rule.files && !rule.files.test(file)) continue
       if (rule.notFiles && rule.notFiles.test(file)) continue
       if (rule.unless && rule.unless.test(line)) continue
+      if (rule.id === 'personal-path' && isGitPatchPath) continue
       const legacy = LEGACY_FILES.test(file) || /legacy|旧版/i.test(line)
       if (rule.legacyOk && legacy) continue
       if (rule.onlyLegacy && !legacy) continue
@@ -123,6 +126,7 @@ for (const file of files) {
       rule.re.lastIndex = 0
       for (const match of line.matchAll(rule.re)) {
         if (rule.secret && PLACEHOLDER.test(match[0])) continue
+        if (rule.id === 'secret-assignment' && isVueIdentifierBinding(file, line, match)) continue
         const mStart = match.index
         const mEnd = mStart + match[0].length
         const extraInfo = extra.length > 0 ? getExtra() : { ranges: [], zeroWidthCount: 0 }
@@ -164,6 +168,13 @@ for (const name of ['README.md', 'README.zh.md', 'CONTRIBUTING.md', 'CHANGELOG.m
 }
 
 report()
+
+function isVueIdentifierBinding(file, line, match) {
+  if (!/\.(?:vue|patch)$/u.test(file)) return false
+  const prefix = line.slice(0, match.index)
+  return /^\s*[ +-]?\s*<[A-Za-z][^>]*\s(?:v-bind)?:$/u.test(prefix)
+    && /^[\w-]+=["'][A-Za-z_$][\w$]*["']$/u.test(match[0])
+}
 
 function realPath(path) {
   try { return realpathSync.native(path) } catch { return null }

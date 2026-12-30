@@ -1,3 +1,5 @@
+import { registerHooks } from 'node:module'
+
 // A Bot runs inside the desktop app, so a plain `npm test` inherits the app's own runtime
 // environment: its port, its profile and the packaged runtime it ships. The suite has to answer
 // the same everywhere, and CI has none of these, so they are removed before any test file loads.
@@ -22,3 +24,15 @@ const APP_RUNTIME_ENVIRONMENT = [
 ]
 
 for (const name of APP_RUNTIME_ENVIRONMENT) delete process.env[name]
+
+// Match Vite's React deduplication when a desktop test loads shared Bot source
+// directly in Node. The desktop job only installs app/node_modules.
+const sharedPluginUrl = new URL('../../ds-bot/', import.meta.url).href
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL?.startsWith(sharedPluginUrl) && /^react(?:-dom)?(?:\/|$)/.test(specifier)) {
+      return nextResolve(specifier, { ...context, parentURL: import.meta.url })
+    }
+    return nextResolve(specifier, context)
+  },
+})

@@ -128,7 +128,6 @@ function createHarness(callHandler = async () => ({})) {
     useContext: ctx => ctx?._currentValue,
     memo: fn => fn,
     forwardRef: fn => fn,
-    Suspense: ({ children }) => children,
     Fragment: ({ children }) => ({ type: 'fragment', props: { children } }),
     Component: class Component {
       constructor(props) { this.props = props; this.state = {} }

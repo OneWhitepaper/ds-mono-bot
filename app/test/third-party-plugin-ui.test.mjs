@@ -276,7 +276,7 @@ test('third-party DSH plugin renders settings.section + icon + reactive hooks + 
                     hooks: { hosts: store },
                     addHost: (host) => store.update(draft => { draft.hosts.push(host) }),
                   }),
-                  component: ({ useHosts, t }) => {
+                  component: function SshSettings({ useHosts, t }) {
                     const list = useHosts(s => s.hosts)
                     return React.createElement('div', { className: 'ssh-settings' },
                       React.createElement('h3', null, t('title')),
@@ -742,7 +742,7 @@ test('third-party dsh-ui markdown fence renders inside MarkdownText and falls ba
                 name: 'conversation.chat.markdown.fence',
                 key: 'dsh-ui',
                 id: 'genui-card',
-                component: ({ lang, code, streaming, meta, sessionId, children }) => {
+                component: ({ lang, code, streaming, meta, sessionId }) => {
                   const parsed = JSON.parse(code)
                   if (parsed.crash) throw new Error('broken card payload')
                   return React.createElement('section', {

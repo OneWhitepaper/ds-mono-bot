@@ -27,7 +27,9 @@ test('Linux CLI command protects unrelated commands and keeps its own data direc
   assert.equal(await cli.status(), 'repair')
   await cli.install()
   assert.equal(await cli.status(), 'installed')
-  const moved = join(home, 'MoMo bot new')
+  const movedDir = join(home, 'moved')
+  await mkdir(movedDir)
+  const moved = join(movedDir, 'MoMo bot')
   await writeFile(moved, '', { mode: 0o700 })
   const replacement = createLinuxCli({ home, userData, executable: moved })
   assert.equal(await replacement.status(), 'repair')
@@ -55,7 +57,7 @@ test('menu only changes the command when a choice is confirmed and reports an oc
     status: async () => state,
     install: async () => operations.push('install'),
     remove: async () => operations.push('remove'),
-    destination: '/home/momo/.local/bin/momo-dsh',
+    destination: '/home/user/.local/bin/momo-dsh',
   }, 'zh', async options => { prompts.push(options); return choices.shift() }, { cancel: '取消', ok: '好' })
   await item.click()
   assert.deepEqual(operations, [])

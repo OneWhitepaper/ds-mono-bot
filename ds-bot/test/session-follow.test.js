@@ -575,7 +575,9 @@ test('Classic reads report corrupt journals and conflicting journal sources as u
 
 test('what DSH refuses reaches the window as gone, turned away, or a failure', async (t) => {
   let failure
-  const { open, call, stop } = start({ follow: () => (async function* () { throw failure })(), page: async () => { throw failure } })
+  // eslint-disable-next-line require-yield -- The failed stream has no events to yield.
+  async function* failFollow() { throw failure }
+  const { open, call, stop } = start({ follow: failFollow, page: async () => { throw failure } })
   t.after(stop)
   const cases = [
     [new Error('session "gone" not found'), 'bot/not-found'],

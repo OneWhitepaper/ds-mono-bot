@@ -1376,7 +1376,8 @@ export function install(rt) {
         if (Array.isArray(livePlugins) && livePlugins.length > 0) {
           standalonePluginPkgs = new Set()
           for (const r of livePlugins) {
-            const rEntryId = typeof (r?.entryId ?? r?.id) === 'string' ? (r?.entryId ?? r?.id).trim() : ''
+            const rawEntryId = r?.entryId ?? r?.id
+            const rEntryId = typeof rawEntryId === 'string' ? rawEntryId.trim() : ''
             if (!rEntryId) continue
             const owner = resolveOwnerBundleFromPluginRow(rEntryId, r).pkgName
             if (owner) standalonePluginPkgs.add(owner)
@@ -2447,6 +2448,7 @@ export function install(rt) {
   }
 
   function validTarHeaderChecksum(header) {
+    // oxlint-disable-next-line no-control-regex -- Tar header fields are NUL-terminated.
     const rawCheck = header.subarray(148, 156).toString('ascii').replace(/\0.*$/, '').trim()
     if (!/^[0-7]+$/.test(rawCheck)) return false
     const expected = Number.parseInt(rawCheck, 8)
@@ -2485,8 +2487,11 @@ export function install(rt) {
         ambiguous = true
         break
       }
+      // oxlint-disable-next-line no-control-regex -- Tar header fields are NUL-terminated.
       const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '')
+      // oxlint-disable-next-line no-control-regex -- Tar header fields are NUL-terminated.
       const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '')
+      // oxlint-disable-next-line no-control-regex -- Tar header fields are NUL-terminated.
       const rawSize = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim()
       if ((header[124] & 0x80) !== 0 || (rawSize && !/^[0-7]+$/.test(rawSize))) {
         ambiguous = true
@@ -5358,7 +5363,8 @@ function oversizedConsentMessage(hashError) {
         let standaloneCleared = false
         for (const pkg of standaloneMaskedPkgs) {
           const rows = livePlugins.filter((r) => {
-            const rEntryId = typeof (r?.entryId ?? r?.id) === 'string' ? (r?.entryId ?? r?.id).trim() : ''
+            const rawEntryId = r?.entryId ?? r?.id
+            const rEntryId = typeof rawEntryId === 'string' ? rawEntryId.trim() : ''
             return Boolean(rEntryId) && resolveOwnerBundleFromPluginRow(rEntryId, r).pkgName === pkg
           })
           if (rows.length === 0 || !rows.every(r => r?.enabled === true)) continue
@@ -8441,7 +8447,7 @@ function oversizedConsentMessage(hashError) {
     } else if (preDisableRestartRequired) {
       const prev = pendingRestartPackages.get(bundle.name)
       pendingRestartPackages.set(bundle.name, {
-        ...(prev ?? {}),
+        ...prev,
         action: 'update',
         reason: prev?.reason ?? 'no-hmr',
       })

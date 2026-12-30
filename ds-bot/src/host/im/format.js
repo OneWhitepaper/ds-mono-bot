@@ -32,6 +32,7 @@ function withCodeSpans(line, renderCode, renderInline) {
     spans.push(renderCode(code))
     at = end
   }
+  // oxlint-disable-next-line no-control-regex -- Match the NUL placeholders used for inline code spans.
   return renderInline(kept + line.slice(at)).replace(/\u0000(\d+)\u0000/g, (_all, index) => spans[Number(index)])
 }
 

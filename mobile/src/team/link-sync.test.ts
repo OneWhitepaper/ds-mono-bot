@@ -181,15 +181,18 @@ function mountUseTeamLink(options: {
   const computer = { server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC' }
   const identity = { deviceId: 'p1', publicKey: 'k', privateKey: 's', accessToken: 't' }
 
+  function TeamLinkProbe(nextComputer: typeof computer, nextIdentity: typeof identity) {
+    return useTeamLinkFn(nextComputer, nextIdentity, options.linkHooks)
+  }
   const render = (nextComputer = computer, nextIdentity = identity) => {
     for (let pass = 0; pass < 4; pass += 1) {
       cursor = 0; refCursor = 0; cbCursor = 0; effectCursor = 0; pendingEffects = []
-      const out = useTeamLinkFn(nextComputer, nextIdentity, options.linkHooks)
+      const out = TeamLinkProbe(nextComputer, nextIdentity)
       if (pendingEffects.length === 0) return out
       for (const run of pendingEffects) run()
     }
     cursor = 0; refCursor = 0; cbCursor = 0; effectCursor = 0; pendingEffects = []
-    return useTeamLinkFn(nextComputer, nextIdentity, options.linkHooks)
+    return TeamLinkProbe(nextComputer, nextIdentity)
   }
 
   return {

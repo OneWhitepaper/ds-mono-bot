@@ -35,9 +35,6 @@ const OP_LABELS = {
   office_render: 'Render document',
   office_convert: 'Convert document',
   office_recalculate: 'Recalculate spreadsheet',
-  document_render: 'Render document',
-  document_convert: 'Convert document',
-  document_recalculate: 'Recalculate spreadsheet',
 }
 
 const CLI_OP_LABELS = {

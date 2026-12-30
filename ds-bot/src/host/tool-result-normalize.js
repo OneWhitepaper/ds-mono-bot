@@ -29,13 +29,16 @@ const EXACT_TEXT_TOOLS = new Set([
   'show_view',
 ])
 
+// oxlint-disable-next-line no-control-regex -- Match terminal escape sequences.
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
 // GNU `grep --color=always` emits `\x1b[K` immediately after every SGR escape
 // (`\x1b[01;31m\x1b[K` / `\x1b[m\x1b[K`) to avoid background-color bleed across
 // line wraps. Ignore SGR-coupled `\x1b[K` and require line-erase / cursor-column
 // overwrite controls (`\x1b[K`, `\x1b[2K`, `\x1b[J`, `\x1b[G`) to be adjacent to
 // a `\r` frame boundary so colored non-progress bare-CR records stay intact.
+// oxlint-disable-next-line no-control-regex -- Match terminal escape sequences.
 const SGR_COUPLED_EL_RE = /\x1b\[[0-9;]*m\x1b\[K/g
+// oxlint-disable-next-line no-control-regex -- Match terminal escape sequences.
 const ANSI_PROGRESS_CTRL_RE = /\r[ \t]*\x1b\[\d*[KJG]|\x1b\[\d*[KJG][ \t]*\r/
 // Only treat bare `\r` sequences as terminal progress bars when frames share a
 // coherent progress template (cycling single-glyph Braille spinners, animated

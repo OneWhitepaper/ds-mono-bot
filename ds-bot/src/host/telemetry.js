@@ -253,6 +253,7 @@ export function install(rt) {
       new Error(`Blocked auxiliary LLM call (${purpose}) for private session "${sid}" to unauthorized provider "${targetProvider || 'unknown'}"`),
       { code: 'PRIVATE_BOT_AUXILIARY_PROVIDER_BLOCKED', sessionId: sid, purpose, provider: targetProvider },
     )
+    // oxlint-disable-next-line require-yield -- Report the rejected call through the async iterator contract.
     return (async function* () { throw error }())
   }, { prepend: true })
 

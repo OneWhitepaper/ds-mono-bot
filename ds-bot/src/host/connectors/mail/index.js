@@ -606,6 +606,7 @@ export function install(rt, host) {
             const dir = workDir(exec)
             const taken = new Set()
             const safe = (raw) => {
+              // oxlint-disable-next-line no-control-regex -- Replace control characters before saving the attachment.
               let name = basename(String(raw ?? '')).replace(/[\0-\x1f\\]/g, '_').replace(/^\.+/, '') || 'attachment'
               while (taken.has(name)) name = `_${name}`
               taken.add(name)
@@ -792,7 +793,7 @@ export function install(rt, host) {
         : noDraft.filter(id => id !== patch.botId)
     }
     state.connectors = {
-      ...(state.connectors ?? {}),
+      ...state.connectors,
       mail: { ...mail, allowedRecipients: allowed, noDraftFor: noDraft },
     }
   }
@@ -1092,7 +1093,7 @@ export function install(rt, host) {
         try {
           await updateCredentials(credentialKeyOf(address), async () => {
             await host.secrets.writeSecret(mailSecretName(address, 'PASSWORD'), password, `Mailbox ${address}`)
-            state.connectors = { ...(state.connectors ?? {}), mail: { ...state.connectors?.mail, accounts: { ...accounts(), [id]: account } } }
+            state.connectors = { ...state.connectors, mail: { ...state.connectors?.mail, accounts: { ...accounts(), [id]: account } } }
             await rt.save()
           })
         } catch (error) {
@@ -1607,7 +1608,7 @@ export function install(rt, host) {
   }
   const googleOutcome = state => [...googleResult.values()].some(result => result.state === state)
   const forgetGoogleFailure = () => {
-    for (const [key, result] of [...googleResult]) if (result.state === 'failed') googleResult.delete(key)
+    for (const [key, result] of googleResult) if (result.state === 'failed') googleResult.delete(key)
   }
   const activeGoogleListeners = new Set()
   const closeGoogleListener = (listener, { immediate = false, response } = {}) => {
@@ -1789,7 +1790,7 @@ export function install(rt, host) {
       if (typeof tokens.refresh_token === 'string' && tokens.refresh_token !== '') {
         await host.secrets.writeSecret(mailSecretName(email, 'REFRESH'), tokens.refresh_token, `Mailbox ${email}`)
       }
-      state.connectors = { ...(state.connectors ?? {}), mail: { ...state.connectors?.mail, accounts: { ...accounts(), [id]: account } } }
+      state.connectors = { ...state.connectors, mail: { ...state.connectors?.mail, accounts: { ...accounts(), [id]: account } } }
       await invalidateSession(id)
       await rt.save()
       if (existing?.auth === 'password') {

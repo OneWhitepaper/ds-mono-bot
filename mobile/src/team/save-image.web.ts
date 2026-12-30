@@ -16,7 +16,7 @@ export function canSaveToGallery(): boolean {
   return false
 }
 
-export async function saveImageToGallery(_photo: Photo): Promise<void> {
+export const saveImageToGallery: (photo: Photo) => Promise<void> = async () => {
   throw failPhoto('unsupported', t('Saving to the gallery is not available on this phone'))
 }
 

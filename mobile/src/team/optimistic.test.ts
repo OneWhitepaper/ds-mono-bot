@@ -276,15 +276,18 @@ test('the team link switches to a lower-revision computer and rolls back a rejec
   try {
     const { useTeamLink } = await import('./link.ts')
     const identity = { deviceId: 'p1', publicKey: 'k', privateKey: 's', accessToken: 't' }
+    function TeamLinkProbe(computer: Parameters<typeof useTeamLink>[0]) {
+      return useTeamLink(computer, identity)
+    }
     const render = (computer: any) => {
       for (let pass = 0; pass < 3; pass += 1) {
         cursor = 0; refCursor = 0; cbCursor = 0; effectCursor = 0; pendingEffects = []
-        const out = useTeamLink(computer, identity)
+        const out = TeamLinkProbe(computer)
         if (pendingEffects.length === 0) return out
         for (const run of pendingEffects) run()
       }
       cursor = 0; refCursor = 0; cbCursor = 0; effectCursor = 0; pendingEffects = []
-      return useTeamLink(computer, identity)
+      return TeamLinkProbe(computer)
     }
 
     const compA = { server: 's', hostDeviceId: 'host-a', hostKey: 'ka', name: 'A' }

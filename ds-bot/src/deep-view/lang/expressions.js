@@ -253,6 +253,7 @@ function parseExpressionChecked(tokens) {
       if (cur().t === T.Colon) adv();
       else fail('expected ":" in the conditional expression');
       const els = parseExpr(0);
+      // eslint-disable-next-line unicorn/no-thenable -- The branch is an AST node, not a method.
       return { k: "Ternary", cond: left, then, else: els };
     }
     return left;

@@ -142,6 +142,7 @@ export function normalizeAppName(raw) {
   if (typeof raw !== 'string') return null
   const name = raw.trim()
   if (name === '' || name.length > 120) return null
+  // oxlint-disable-next-line no-control-regex -- Reject C0 and DEL in application names.
   if (/[\u0000-\u001f\u007f/\\]/.test(name) || name.includes('..')) return null
   return name
 }

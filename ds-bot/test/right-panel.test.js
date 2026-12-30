@@ -410,7 +410,7 @@ test('no Bot shows a Sessions list or New session control, including local-agent
 // A second instance of the drawer bundle whose React runs effects at once and keeps
 // one state slot, so the status line can resolve its host read and render.
 
-test('the Bot status line needs the runStats action and then draws speed, cache and context without turns', () => {
+test('the Bot status line needs the runStats action and then draws speed, cache and context without turns', async () => {
   runStatsState = undefined
   const bot = { id: 'a', name: 'Chief', sessionId: 'a' }
   // Without the action the line stays away instead of drawing itself empty.
@@ -422,9 +422,10 @@ test('the Bot status line needs the runStats action and then draws speed, cache 
     contextPressure: { pressureTokens: 41_000, contextWindow: 100_000 },
   }
   let asked
-  const actions = { runStats: (id) => { asked = id; return { then: ok => { ok(values) } } } }
+  const actions = { runStats: async (id) => { asked = id; return values } }
   // The first render starts the read; it has nothing to draw until the read lands.
   assert.equal(RunStats({ bot, part: 'a', running: false, actions }), null)
+  await Promise.resolve()
   const node = RunStats({ bot, part: 'a', running: false, actions })
   assert.equal(asked, 'a')
   const line = textOf(node)
@@ -433,5 +434,6 @@ test('the Bot status line needs the runStats action and then draws speed, cache 
   assert.match(line, /Cache hit 90%/)
   assert.match(line, /Context 41%/)
   // Moving to another part clears the previous part's figures until the new read finishes.
-  assert.equal(RunStats({ bot, part: 'a-2', running: false, actions: { runStats: () => ({ then() {} }) } }), null)
+  const nextRead = Promise.withResolvers().promise
+  assert.equal(RunStats({ bot, part: 'a-2', running: false, actions: { runStats: () => nextRead } }), null)
 })

@@ -1,7 +1,14 @@
 {
   "plugins": ["react"],
   "env": { "browser": true, "node": true, "es2024": true },
-  "ignorePatterns": ["ds-bot/client.js", "ds-bot/office.js", "ds-bot/link.js"],
+  "ignorePatterns": [
+    "ds-bot/client.js",
+    "ds-bot/office.js",
+    "ds-bot/link.js",
+    "ds-bot/assets/deep-view-rich.js",
+    "plugins/SayHand/**",
+    "plugins/Toonflow-app/**"
+  ],
   "categories": { "correctness": "off" },
   "rules": {
     "no-dupe-keys": "error",
@@ -11,5 +18,25 @@
     "no-undef": "error",
     "no-unused-vars": ["error", { "ignoreRestSiblings": true }],
     "react/rules-of-hooks": "error"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["app/flow/*.vue"],
+      "globals": { "defineProps": "readonly", "defineEmits": "readonly" }
+    },
+    {
+      "files": ["app/native/sayhand/relay.js"],
+      "globals": {
+        "BACK": "readonly",
+        "PAGES": "readonly",
+        "WORDS": "readonly",
+        "el": "readonly",
+        "go": "readonly",
+        "state": "readonly",
+        "tell": "readonly",
+        "view": "readonly",
+        "w": "readonly"
+      }
+    }
+  ]
 }

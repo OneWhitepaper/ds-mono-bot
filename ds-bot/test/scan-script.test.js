@@ -88,6 +88,32 @@ function exportHead(repo, dest) {
   assert.equal(untar.status, 0, untar.stderr?.toString('utf8'))
 }
 
+test('scan distinguishes patch paths and Vue bindings from literal private data', () => {
+  const repo = tempDir('ds-bot-scan-patch-')
+  writeMinimalRepo(repo)
+  const relativePath = ['src', 'pages', 'home', 'canvas', 'widget.vue'].join('/')
+  const variableName = 'activeWorkspaceSession'
+  const patch = [
+    `diff --git a/${relativePath} b/${relativePath}`,
+    `--- a/${relativePath}`,
+    `+++ b/${relativePath}`,
+    `-  <pane :token="${variableName}" />`,
+  ]
+  const patchPath = join(repo, 'widget.patch')
+  writeFileSync(patchPath, patch.join('\n'))
+  const clean = runScan(REAL_SCANNER, repo)
+  assert.equal(clean.status, 0)
+  assert.deepEqual(mustFixIds(clean.findings, 'widget.patch'), [])
+
+  const absolutePath = ['', 'home', 'local-owner', 'private.txt'].join('/')
+  const opaqueValue = '42e6ca41' + '17ad5fd1983034ff'
+  patch.push(`-  <pane path="${absolutePath}" token="${opaqueValue}" />`)
+  writeFileSync(patchPath, patch.join('\n'))
+  const result = runScan(REAL_SCANNER, repo)
+  assert.equal(result.status, 1)
+  assert.deepEqual(mustFixIds(result.findings, 'widget.patch').sort(), ['personal-path', 'secret-assignment'])
+})
+
 test('scan.mjs passes on a clean archive and allows an exact copy of the checkout untracked .scan-extra', () => {
   const { work, repo } = initMinimalGitRepo()
   const exported = join(work, 'clean-export')

@@ -519,7 +519,6 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
       case 'browser-takeover': { (state.browserHolds ??= {})[String(body.botId ?? '')] = { by: 'user', reason: 'takeover', note: 'The user is controlling this browser.' }; touch(); return { ok: true } }
       case 'browser-stop': { (state.browserHolds ??= {})[String(body.botId ?? '')] = { by: 'user', reason: 'stopped', note: 'The user is controlling this browser.' }; touch(); return { ok: true } }
       case 'btw-delete': {
-        const list = state.btwCards?.[String(body.sessionId ?? '').split(':')[0]] ?? []
         for (const [botId, cards] of Object.entries(state.btwCards ?? {})) state.btwCards![botId] = cards.filter(card => card.id !== body.cardId)
         return { ok: true }
       }

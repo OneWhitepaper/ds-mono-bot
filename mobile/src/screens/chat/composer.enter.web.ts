@@ -4,7 +4,7 @@
 // handled here instead, before that check. The native props would do nothing.
 import type { TextInputKeyPressEvent } from 'react-native'
 
-export const submitProps = (_sends: boolean): Record<string, never> => ({})
+export const submitProps: (sends: boolean) => Record<string, never> = () => ({})
 
 // Enter sends and never inserts a newline; Shift+Enter keeps the newline. A CJK IME
 // ends a composition with Enter and reports keyCode 229, which must not send.

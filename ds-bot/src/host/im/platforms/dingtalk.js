@@ -56,6 +56,7 @@ const computeCrc32 = (bytes) => {
 
 const sanitizeZipEntryName = (rawName) => {
   const leaf = String(rawName ?? '').split(/[\\/]/).pop()?.trim() ?? ''
+  // oxlint-disable-next-line no-control-regex -- Replace NUL before writing the ZIP entry name.
   const cleaned = leaf.replace(/[\0:*?"<>|]/g, '_').replace(/^\.+/, '')
   return cleaned !== '' ? cleaned : 'file'
 }

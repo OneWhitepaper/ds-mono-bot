@@ -445,7 +445,7 @@ export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, c
   p: Palette
 }) {
   const blocked = bot.blocked!
-  const actions = blockedActions(blocked, blocked.provider ?? '')
+  const actions = blockedActions(blocked)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const busyRef = useRef(false)

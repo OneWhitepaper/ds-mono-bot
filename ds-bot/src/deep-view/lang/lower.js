@@ -169,6 +169,7 @@ function mapAst(node, fn) {
     case "UnaryOp":
       return { ...mapped, operand: mapAst(mapped.operand, fn) };
     case "Ternary":
+      // eslint-disable-next-line unicorn/no-thenable -- The branch is an AST node, not a method.
       return { ...mapped, cond: mapAst(mapped.cond, fn), then: mapAst(mapped.then, fn), else: mapAst(mapped.else, fn) };
     case "Comp":
     case "Call":

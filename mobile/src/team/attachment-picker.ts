@@ -106,6 +106,4 @@ export async function pickFiles(): Promise<PickedAttachment[]> {
   return out
 }
 
-export async function prepareWebFiles(_files: readonly unknown[], _mode?: 'image' | 'file' | 'auto'): Promise<PickedAttachment[]> {
-  return []
-}
+export const prepareWebFiles: (files: readonly unknown[], mode?: 'image' | 'file' | 'auto') => Promise<PickedAttachment[]> = async () => []

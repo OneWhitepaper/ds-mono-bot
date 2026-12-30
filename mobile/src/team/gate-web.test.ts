@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { BROWSER_ALLOWED as HOST_BROWSER_ALLOWED } from '../../../ds-bot/src/host/phone.js'
+import { BROWSER_ALLOWED as SHARED_BROWSER_ALLOWED } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { BROWSER_ALLOWED, ensureUnlock, GATED } from './gate.web.ts'
 import { getLang, setLang } from '../ui/i18n.ts'
 
@@ -28,8 +28,8 @@ test('all gated, privileged, and unlisted endpoints are refused in the browser i
   }
 })
 
-test('the host and browser client share the exact same allowlist, strictly disjoint from GATED', () => {
-  assert.deepEqual(BROWSER_ALLOWED, HOST_BROWSER_ALLOWED)
+test('the browser client uses the shared allowlist, strictly disjoint from GATED', () => {
+  assert.equal(BROWSER_ALLOWED, SHARED_BROWSER_ALLOWED)
   for (const endpoint of GATED) {
     assert.equal(BROWSER_ALLOWED.has(endpoint), false, `${endpoint} must not be in BROWSER_ALLOWED`)
   }

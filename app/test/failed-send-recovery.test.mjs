@@ -4253,7 +4253,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
     const instB = mountIso(rB.exports.ComposerArea, composerProps(teamB, insertQuoteRefB, async () => ({})))
     try {
       let treeA = instA.render(); await tick(); treeA = instA.render()
-      let treeB = instB.render(); await tick(); treeB = instB.render()
+      instB.render(); await tick(); instB.render()
 
       // A enters body + quote and sends (RPC hangs), then switches away (unmounts/switches to b2).
       all(treeA, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0].props.onChange({ target: { value: 'A unsent body', selectionStart: 13 } })
@@ -4269,7 +4269,7 @@ test('PR #3128 R52 P1-1..P1-5 + P2-1..P2-2: snapshot restore & next keystroke, i
 
       // B adds and saves ONLY its own unrelated quote on b1 (empty body).
       assert.equal(insertQuoteRefB.current('Unrelated quote B', ''), true)
-      await tick(); treeB = instB.render()
+      await tick(); instB.render()
       assert.equal(rB.exports.readDraftText('b1', lsB), '')
       assert.equal(JSON.parse(map.get('ds-bot:drafts')).b1.quotes[0]?.quote, 'Unrelated quote B')
 

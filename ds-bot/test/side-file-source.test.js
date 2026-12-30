@@ -381,7 +381,8 @@ test('a session id that merely starts like another is not dropped with it', () =
 test('a host base answer is bound to its own conversation, never shown in another tab or session', async () => {
   hooks.activate()
   let latest = 'unset'
-  const render = (tab, revision) => { latest = useHostBase(tab, revision, true, render.request) }
+  function HostBaseProbe(tab, revision, request) { return useHostBase(tab, revision, true, request) }
+  const render = (tab, revision) => { latest = HostBaseProbe(tab, revision, render.request) }
   const first = { key: 'k-a', sessionId: 's1', app: 'reader', displayPath: 'docs/a.md', workspaceTag: 'w1' }
   const other = { key: 'k-b', sessionId: 's2', app: 'reader', displayPath: 'docs/a.md', workspaceTag: 'w1' }
   const host = () => ({ kind: 'host', before: 'x', baseRevision: 'rb', revision: 'r1' })

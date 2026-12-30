@@ -39,7 +39,7 @@ async function writeUtf8(file: File, bytes: Uint8Array): Promise<void> {
 }
 
 export const announcementsStorage: AnnouncementsStorage = {
-  async getItemAsync(_key: string): Promise<string | null> {
+  async getItemAsync(): Promise<string | null> {
     const primary = await readUtf8(fileAt(FILE_NAME)).catch(() => null)
     if (primary !== null) return primary
     // Recover from backup if a previous atomic swap was interrupted before completing.

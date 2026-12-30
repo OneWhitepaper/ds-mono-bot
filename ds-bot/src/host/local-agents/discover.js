@@ -558,11 +558,11 @@ export function isBundledExecutable(command, path, { cache = defaultSearchDirCac
 
 export function refreshSearchDirs({ force = false, platform = process.platform, scanBundled = windowsBundledClis, cache = defaultSearchDirCache } = {}) {
   const windows = platform === 'win32'
-  if (!(windows && force) && Date.now() - cache.found.at < 60_000) return Promise.resolve()
+  if (!force && Date.now() - cache.found.at < 60_000) return Promise.resolve()
   const gen = cache.gen ?? 0
   if (cache.looking) {
-    // A normal scan may already have read the old package location before an update.
-    if (windows && force && !cache.lookingForced) {
+    // A normal scan may already have read the old PATH or package location.
+    if (force && !cache.lookingForced) {
       return cache.looking.then(() => {
         if ((cache.gen ?? 0) !== gen) return
         return refreshSearchDirs({ force, platform, scanBundled, cache })
@@ -570,7 +570,7 @@ export function refreshSearchDirs({ force = false, platform = process.platform, 
     }
     return cache.looking
   }
-  cache.lookingForced = windows && force
+  cache.lookingForced = force
   const job = Promise.all([
     windows ? [] : loginDirsOf(),
     // `npm bin -g` is gone since npm 9; the prefix holds the bin folder. Node starts
@@ -1720,15 +1720,15 @@ function stripWindowsUncPrefix(filePath) {
   return filePath
 }
 
-const useWin32Path = (filePath, platform) => platform === 'win32'
+const shouldUseWin32Path = (filePath, platform) => platform === 'win32'
   && (process.platform === 'win32' || /^[A-Za-z]:|^\\\\/u.test(filePath))
 
 function resolvePathForCodex(filePath, platform) {
-  return useWin32Path(filePath, platform) ? stripWindowsUncPrefix(win32.resolve(filePath)) : resolve(filePath)
+  return shouldUseWin32Path(filePath, platform) ? stripWindowsUncPrefix(win32.resolve(filePath)) : resolve(filePath)
 }
 
 function dirnameForCodex(filePath, platform) {
-  return useWin32Path(filePath, platform) ? win32.dirname(filePath) : dirname(filePath)
+  return shouldUseWin32Path(filePath, platform) ? win32.dirname(filePath) : dirname(filePath)
 }
 
 function canonicalPathForCodex(filePath, platform) {

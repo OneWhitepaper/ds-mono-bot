@@ -2387,11 +2387,10 @@ test('PR #4185 R2 P2-2: serveBrowserReads re-arms host polling when the browsers
     const posts = []
     const stop = serveBrowserReads({
       browsers: proxy,
-      post: (endpoint) => {
+      post: (endpoint, _payload, signal) => {
         posts.push(endpoint)
         if (endpoint === 'browser-wait') {
           return new Promise((resolve, reject) => {
-            const signal = arguments[2]
             signal?.addEventListener?.('abort', () => reject(new Error('aborted')), { once: true })
           })
         }
@@ -2606,7 +2605,7 @@ test('PR #4185 R2 P2-3: settings entry recovery re-activates the error-state ds-
       name: 'Engine settings',
       pages: ['settings'],
       load: async ({ attempt = 0 } = {}) => {
-        const loaded = await globalThis.__TEST_LOAD_BRIDGE_CHUNK__(attempt)
+        await globalThis.__TEST_LOAD_BRIDGE_CHUNK__(attempt)
         return { apply: () => { pluginApplies += 1 } }
       },
     })

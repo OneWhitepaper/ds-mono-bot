@@ -49,7 +49,7 @@ async function runChat(delivery, mode = 'textarea') {
   let expanded = false
   let chatOpened = false
   let modelClicks = 0
-  const mockModel = { disabled: false, click() { modelClicks += 1 } }
+  const mockModel = { title: 'deepseek-official/deepseek-flash · Harness default', disabled: false, click() { modelClicks += 1 } }
   const mainChat = { click() { chatOpened = true } }
   const botGroup = { querySelector: selector => (expanded && selector === '.bt-bot-conversation-open') ? mainChat : null }
   const botRow = {
@@ -63,8 +63,9 @@ async function runChat(delivery, mode = 'textarea') {
     body: { get innerText() { return (modelClicks > 0 ? '先让团队帮你做哪块 ' : '') + (mode === 'textarea' ? '' : field.innerText) + ' ' + reply } },
     querySelector: selector => {
       if (selector === '.bt-row[data-bot-id="chief"]') return botRow
-      if (selector === '.bt-model-choice-groups button.bt-q-opt[title^="deepseek/"]:not(:disabled)') {
-        return chatOpened && now >= 500 ? mockModel : null
+      const modelPrefix = /^\.bt-model-choice-groups button\.bt-q-opt\[title\^="([^"]+)"\]:not\(:disabled\)$/u.exec(selector)?.[1]
+      if (modelPrefix !== undefined) {
+        return chatOpened && now >= 500 && mockModel.title.startsWith(modelPrefix) ? mockModel : null
       }
       if (selector.includes('bt-model-')) return null
       return selector === '[role=listbox]' ? null : control

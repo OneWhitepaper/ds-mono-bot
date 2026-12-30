@@ -1058,7 +1058,7 @@ async function chat(cdp) {
   await evaluate(`${mainChat}.click()`)
   // Wait for the catalog instead of clicking its setup actions, and use the
   // DeepSeek provider pointed at the mock. The option can rebind as the team loads.
-  const mockOption = '.bt-model-choice-groups button.bt-q-opt[title^="deepseek/"]:not(:disabled)'
+  const mockOption = '.bt-model-choice-groups button.bt-q-opt[title^="deepseek-official/"]:not(:disabled)'
   const greeting = text('先让团队帮你做哪块')
   const greetingDeadline = Date.now() + 120_000
   let modelClicks = 0

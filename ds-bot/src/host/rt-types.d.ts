@@ -1128,8 +1128,6 @@ export interface HostRuntime {
   isPrivatePathBlocked: any
   /** @owner src/host/workspace-panel.js */
   isProtectedData: any
-  /** @owner src/host/momo-account.js */
-  isRetiredMoMoModel: any
   /** @owner src/host/store.js */
   isRetiring: any
   /** @owner src/host/groups.js */
@@ -2318,6 +2316,8 @@ export interface HostRuntime {
   unblockTasks: any
   /** @owner src/host/delivery.js */
   undeliveredReplyOf: any
+  /** @owner src/host/momo-account.js */
+  unlistedMoMoModelState: any
   /** @owner src/host/resume.js */
   unreadOf: any
   /** @owner src/host/im/index.js */

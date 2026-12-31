@@ -621,8 +621,16 @@ jobs:
         run: npm test
       - name: Test and build the native MoMo helper
         working-directory: app/native/momo-computer-use
+        env:
+          NSUnbufferedIO: 'YES'
         run: |
-          swift test
+          # Intel runners have stalled inside a single XCTest process. Run the full
+          # suite in isolated processes, serially so the helper socket stays exclusive.
+          if [[ "${{ matrix.arch }}" == x64 ]]; then
+            swift test --parallel --num-workers 1
+          else
+            swift test
+          fi
           swift build --configuration release
       # Signed package checks need a trusted runner with a provisioned MoMo Developer ID
       # certificate and notarytool profile. PR verification never imports Apple credentials.

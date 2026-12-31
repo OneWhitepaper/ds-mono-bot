@@ -6,8 +6,8 @@ on:
   pull_request:
   schedule:
     # Daily full cross-platform packaging and mobile native build verification at 19:00 UTC
-    # (03:00 +08:00) targeting dev. Caches remain read-only on schedule so dev code never
-    # writes into main's release cache scope.
+    # (03:00 +08:00) targeting the repository's default branch. Caches remain read-only on
+    # schedule so the Nightly never writes into the release cache scope.
     - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
@@ -56,7 +56,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
+          # A scheduled run checks out the default branch (the event's own ref), so the
+          # Nightly follows whichever branch the repository uses as its mainline.
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '' }}
           fetch-depth: 0
       - name: Classify changed paths
         id: filter

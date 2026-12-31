@@ -5,9 +5,10 @@ on:
     branches: [main, dev]
   pull_request:
   schedule:
-    # Daily full cross-platform verification at 19:00 UTC (03:00 +08:00) targeting dev
-    # so Windows, Node 24.22.3 minimum, browser tests and Docker (:dev) stay verified. Caches remain
-    # read-only on schedule so dev code never writes into main's release cache scope.
+    # Daily full cross-platform verification at 19:00 UTC (03:00 +08:00) targeting the
+    # repository's default branch so Windows, Node 24.22.3 minimum, browser tests and Docker
+    # stay verified. Caches remain read-only on schedule so the Nightly never writes into the
+    # release cache scope.
     - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
@@ -21,7 +22,7 @@ permissions:
   contents: read
 
 # Pull requests and dev pushes cancel superseded runs so rapid merges never pile up.
-# Main pushes and the daily dev Nightly run to completion in isolated lanes so Docker
+# Main pushes and the daily Nightly run to completion in isolated lanes so Docker
 # publishes and cache saves stay ordered and never block each other.
 # Heavy desktop packaging and native mobile builds live in package.yml.
 concurrency:
@@ -54,7 +55,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '') }}
+          # A scheduled run checks out the default branch (the event's own ref), so the
+          # Nightly follows whichever branch the repository uses as its mainline.
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '' }}
           fetch-depth: 0
       - name: Classify changed paths
         id: filter
@@ -632,12 +635,15 @@ jobs:
         id: build-meta
         env:
           EVENT: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
           branch=""
           if [ "$EVENT" = "schedule" ]; then
-            branch=dev
+            # The Nightly tests the default branch. Only a dev mainline feeds the :dev image;
+            # any other default branch publishes from its own pushes and never as :dev.
+            if [ "$DEFAULT_BRANCH" = "dev" ]; then branch=dev; fi
           elif [ "$EVENT" = "push" ]; then
             branch=main
           fi

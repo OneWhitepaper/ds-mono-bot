@@ -393,10 +393,12 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(testWf.jobs.scan.needs, 'changes')
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
       const changesCheckout = wf.jobs.changes.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
-      assert.match(
+      // A scheduled run has no ref of its own to pass: checkout then takes the default branch,
+      // so the Nightly keeps running whether the mainline is named dev or main.
+      assert.equal(
         String(changesCheckout?.with?.ref || ''),
-        /github\.event_name == 'schedule' && 'dev'/,
-        `${name} changes job must check out dev on schedule runs`
+        "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '' }}",
+        `${name} changes job must check out the default branch on schedule runs and the requested ref on dispatch`
       )
       for (const [jobId, job] of Object.entries(wf.jobs)) {
         if (jobId === 'changes') continue
@@ -450,6 +452,11 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(pub.if || ''), /github\.repository == 'OneWhitepaper\/ds-mono-bot'/)
     assert.match(String(pub.if || ''), /refs\/heads\/main/)
     assert.match(String(pub.if || ''), /github\.event_name == 'schedule'/)
+    // A scheduled image is offered as :dev only when the default branch it was built from is dev.
+    const buildMeta = testWf.jobs.docker.steps.find((s) => s.id === 'build-meta')
+    assert.equal(buildMeta?.env?.DEFAULT_BRANCH, '${{ github.event.repository.default_branch }}')
+    assert.match(String(buildMeta?.run || ''), /if \[ "\$DEFAULT_BRANCH" = "dev" \]; then branch=dev; fi/)
+    assert.doesNotMatch(String(buildMeta?.run || ''), /^\s*branch=dev\s*$/m, 'a scheduled run must not label another branch as dev')
     const pubStep = pub.steps.find((s) => s.name === 'Publish the tested image')
     assert.equal(pubStep?.env?.GHCR_BRANCH, '${{ needs.docker.outputs.image_branch }}')
     assert.equal(pubStep?.env?.GHCR_SHA, '${{ needs.docker.outputs.image_sha }}')

@@ -5,6 +5,7 @@ import { join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FileMatcher, getMainFileMatchers, getNodeModuleFileMatcher } from 'app-builder-lib/out/fileMatcher.js'
 import { getConfig } from 'app-builder-lib/out/util/config/config.js'
+import { AppFileWalker } from 'app-builder-lib/out/util/AppFileWalker.js'
 import { WinPackager } from 'electron-builder'
 import { parse } from 'yaml'
 
@@ -204,7 +205,8 @@ test('every platform packs only the listed app files, whatever the output folder
       const outDir = join(appDir, output)
       const packager = { info: { projectDir: appDir, buildResourcesDir: 'build', config, isPrepackedAppAsar: false, debugLogger: { isEnabled: false } } }
       const matchers = getMainFileMatchers(appDir, join(outDir, 'resources', 'app'), value => value, config[platform] ?? {}, packager, outDir, false)
-      const filters = matchers.map(matcher => matcher.createFilter())
+      // The walker can prepend **/* even after getMainFileMatchers has returned.
+      const filters = matchers.map(matcher => new AppFileWalker(matcher, packager).matcherFilter)
       const packed = file => filters.some(filter => filter(join(appDir, file), stat))
       const where = `${platform}, output ${output}`
       for (const matcher of matchers) assert.equal(matcher.patterns.includes('**/*'), false, `${where}: ${JSON.stringify(matcher.patterns)}`)

@@ -410,7 +410,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app_package_full == 'true'
     runs-on: windows-latest
-    timeout-minutes: 45
+    # A full run builds two installers and verifies install, update and removal.
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash

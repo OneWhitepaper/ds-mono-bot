@@ -5,7 +5,6 @@ artifactName: MoMo-Bot-${version}-${os}-${arch}.${ext}
 directories:
   output: dist-pack
 files:
-  - package.json
   - src/**
   - ui/dist/**
   - assets/**
@@ -77,13 +76,12 @@ win:
   # Windows' loader, which cannot open a file inside the asar, unpacked or not (#1025). Out here
   # the SDK and the @ubjs runtime it imports are plain files, and the computer-use provider's
   # import goes up from app.asar/node_modules to resources/node_modules and finds them.
-  # A file set, not plain patterns: with only exclusions as plain patterns here electron-builder
-  # adds `**/*` in front of them and packs all of app/ into the asar (tests, scripts, the Flow
-  # build folder and any earlier output folder), on top of the top-level `files`.
+  # Keep package.json in each platform matcher. Even a separate exclusion-only file set
+  # gets **/* added by AppFileWalker, pulling previous builds into the update installer.
   files:
-    - filter:
-        - '!node_modules/@trycua{,/**/*}'
-        - '!node_modules/@ubjs{,/**/*}'
+    - package.json
+    - '!node_modules/@trycua{,/**/*}'
+    - '!node_modules/@ubjs{,/**/*}'
   extraResources:
     - from: build/sayhand-${arch}
       to: sayhand
@@ -106,10 +104,10 @@ nsis:
 mac:
   target: zip
   # The desktop uses MoMo's provider through DSH's public helperPath contract.
-  # A file set for the same reason as win.files: plain exclusions alone would pack all of app/.
+  # As on Windows, this matcher needs a positive pattern.
   files:
-    - filter:
-        - '!node_modules/@deepseek-ai/dsh-cua-macos{,/**/*}'
+    - package.json
+    - '!node_modules/@deepseek-ai/dsh-cua-macos{,/**/*}'
   extraResources:
     - from: build/momo-computer-use/MoMo Computer Use.app
       to: momo-computer-use/MoMo Computer Use.app
@@ -128,6 +126,8 @@ mac:
     NSMicrophoneUsageDescription: MoMo bot uses your microphone so you can dictate messages and use Live voice conversations.
     NSCameraUsageDescription: MoMo Flow uses your camera to scan a device pairing QR code.
 linux:
+  files:
+    - package.json
   # The Linux Host uses the payload's plain Node, which cannot read asar archives.
   asar: false
   # One AppImage runs on every distribution with glibc 2.28 or newer and updates itself; the deb is for Debian/Ubuntu,

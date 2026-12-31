@@ -619,6 +619,34 @@ jobs:
       - name: Run desktop app unit tests (macOS)
         if: matrix.arch == 'arm64'
         run: npm test
+      # The Intel VM's icon agent crashes loading a Metal shader, blocking
+      # NSWorkspace.icon(forFile:). Keep real icon lookups and all XCTest checks.
+      # https://github.com/actions/runner-images/issues/14751#issuecomment-7260775432
+      - name: Restore IconServices on the hosted Intel VM
+        if: matrix.runner == 'macos-26-intel'
+        run: |
+          set -euo pipefail
+          agent=com.apple.iconservices.iconservicesagent
+          domain="gui/$(id -u)"
+          config="$RUNNER_TEMP/$agent.plist"
+          cp "/System/Library/LaunchAgents/$agent.plist" "$config"
+          chmod u+w "$config"
+          # Scope the Metal fallback to the OS agent, never to the test process.
+          if ! plutil -extract EnvironmentVariables xml1 -o - "$config" >/dev/null 2>&1; then
+            plutil -insert EnvironmentVariables -json '{}' "$config"
+          fi
+          key=EnvironmentVariables.MTL_ERROR_MODE
+          if plutil -extract "$key" raw -o - "$config" >/dev/null 2>&1; then
+            plutil -replace "$key" -string nslog "$config"
+          else
+            plutil -insert "$key" -string nslog "$config"
+          fi
+          plutil -lint "$config"
+          if launchctl print "$domain/$agent" >/dev/null 2>&1; then
+            launchctl bootout "$domain/$agent"
+          fi
+          launchctl bootstrap "$domain" "$config"
+          launchctl print "$domain/$agent" >/dev/null
       - name: Test and build the native MoMo helper
         working-directory: app/native/momo-computer-use
         env:

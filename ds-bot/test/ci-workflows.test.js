@@ -388,6 +388,17 @@ describe('CI workflow separation and path classification', () => {
     assert.match(macMatrixInclude, /needs\.changes\.outputs\.app_package_macos_x64 == 'true'/u)
     assert.match(macMatrixInclude, /macos-26-intel/u)
     assert.match(macMatrixInclude, /macos-latest/u)
+    const macSteps = pkgWf.jobs['app-package-macos'].steps
+    const icons = macSteps.findIndex(step => step.name === 'Restore IconServices on the hosted Intel VM')
+    const native = macSteps.findIndex(step => step.name === 'Test and build the native MoMo helper')
+    assert.ok(icons >= 0 && icons < native)
+    assert.equal(macSteps[icons].if, "matrix.runner == 'macos-26-intel'")
+    assert.match(macSteps[icons].run, /RUNNER_TEMP/u)
+    assert.match(macSteps[icons].run, /EnvironmentVariables\.MTL_ERROR_MODE/u)
+    assert.match(macSteps[icons].run, /launchctl bootstrap/u)
+    assert.match(macSteps[native].run, /swift test --parallel --num-workers 1/u)
+    assert.doesNotMatch(macSteps[native].run, /--skip|--filter|MTL_ERROR_MODE/u)
+    assert.match(macSteps[native].run, /swift build --configuration release/u)
 
     // scan must depend on changes so schedule/dispatch runs pin every job to one immutable SHA.
     assert.equal(testWf.jobs.scan.needs, 'changes')

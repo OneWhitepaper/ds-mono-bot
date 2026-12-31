@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { mountBrowserPlugin } from '../src/host/browser/mount.js'
@@ -503,9 +503,7 @@ test('local-agents install deduplicates concurrent probeVersions and aborts supe
     writeFileSync(fakeClaude, '#!/bin/sh\necho 1.0.0\n')
     chmodSync(fakeClaude, 0o755)
   }
-  const origPath = process.env.PATH
-  process.env.PATH = `${binDir}${delimiter}${origPath ?? ''}`
-  t.after(() => { process.env.PATH = origPath })
+  const fixture = join(binDir, process.platform === 'win32' ? 'claude.cmd' : 'claude')
 
   let versionCalls = 0
   let nowMs = 1_000_000
@@ -525,6 +523,8 @@ test('local-agents install deduplicates concurrent probeVersions and aborts supe
   }
   installLocalAgents(rt, {
     now: () => nowMs,
+    // Only the fixture belongs to this cache test, not secondary CLIs on the host.
+    findExecutable: command => command === 'claude' ? fixture : undefined,
     probeVersion: async () => {
       versionCalls += 1
       await delay(30)
@@ -543,7 +543,7 @@ test('local-agents install deduplicates concurrent probeVersions and aborts supe
     rt.localAgentsEndpoint('local-agents', {}),
   ])
   const afterFirst = versionCalls
-  assert.ok(afterFirst >= 1, 'should have probed installed fake claude')
+  assert.equal(afterFirst, 1, 'both scans share the single fake claude probe')
   const claudeEntry = listA.detected.find(entry => entry.route === 'local-claude-code')
   assert.equal(claudeEntry?.signedIn, true, 'real probeSignIn boolean contract should be reflected')
 

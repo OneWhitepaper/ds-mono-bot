@@ -762,6 +762,10 @@ test('W2-7: real DSH Cordis Agent preserves fingerprint stability while Classic 
   assert.equal(visible().has('create_bot'), true)
   assert.equal(visible().has('mcp__notion__search'), false)
 
+  // Drain the 50 ms computer policy refresh queued by fixture tools/change before
+  // measuring save(). It also calls getAll, independently of the save fast path.
+  await new Promise(resolve => setTimeout(resolve, 60))
+
   // Spy on real DSH ToolsService prototype getAll/definitions/schemas to prove zero schema reads on unrelated rt.save().
   let protoEnumCalls = 0
   const toolsProto = Object.getPrototypeOf(cordisRoot.tools)

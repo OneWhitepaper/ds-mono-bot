@@ -1040,8 +1040,15 @@ test('P1-1: SQLite approval fallback excludes archived/switching group segments,
   assert.equal(runs.getRunForPrincipal(runId, principal).run?.pendingAction, null)
 
   // Open a live group member approval -> Run transitions to waiting_human.
+  // The approval can become visible before its asynchronous run notification.
+  const waitForLiveApproval = async () => {
+    const deadline = Date.now() + 1000
+    while (runs.getRunForPrincipal(runId, principal).run?.status !== 'waiting_human' && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+  }
   const pendingLive1 = ask({ agent: agentOf('g-b1-live'), toolName: 'delegate_work', callId: 'c-live-1', reason: 'Live member approval' })
-  await ticks()
+  await waitForLiveApproval()
   const live1 = rt.approvalsView().find(e => e.sessionId === 'g-b1-live')
   assert.ok(live1)
   assert.equal(runs.getRunForPrincipal(runId, principal).run?.status, 'waiting_human')
@@ -1079,7 +1086,7 @@ test('P1-1: SQLite approval fallback excludes archived/switching group segments,
   // New live segment g-b1-live-2 approval enters waiting_human and clears immediately when settled via answerApproval
   // (settled event carries only { id, outcome }, without roomId).
   const pendingLive2 = ask({ agent: agentOf('g-b1-live-2'), toolName: 'delegate_work', callId: 'c-live-2', reason: 'Live member 2 approval' })
-  await ticks()
+  await waitForLiveApproval()
   const live2 = rt.approvalsView().find(e => e.sessionId === 'g-b1-live-2')
   assert.ok(live2)
   assert.equal(runs.getRunForPrincipal(runId, principal).run?.status, 'waiting_human')

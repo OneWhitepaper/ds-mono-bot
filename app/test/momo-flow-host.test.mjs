@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { createFlowHost } from '../src/momo-flow-host.mjs'
+import { createFlowHost, programFolders } from '../src/momo-flow-host.mjs'
 import { createToonflowDesktop } from '../src/toonflow-desktop.mjs'
 
 const rect = { x: 51, y: 40, width: 1000, height: 800 }
@@ -90,6 +90,13 @@ test('Flow registration requires a complete bundle and uninstall retains project
   assert.equal(services.length, 1)
   await dispatch('install')
   assert.equal(await readFile(project, 'utf8'), '{}')
+})
+
+test('Flow receives the program folders that locate a system browser, not the user profile', () => {
+  const folders = { ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' }
+  assert.deepEqual(programFolders({ ...folders, LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local', API_KEY: 'test' }), folders)
+  assert.deepEqual(programFolders({}), {})
+  if (process.platform === 'win32') assert.ok(programFolders().ProgramFiles)
 })
 
 test('Flow scopes the guest to its own partition and scales its placement without restarting on tab changes', async t => {

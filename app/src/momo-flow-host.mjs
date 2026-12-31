@@ -18,6 +18,11 @@ const entry = 'build/server/momo-host.js'
 const required = [executable, entry, 'upstream.json', 'build/web/index.html', 'build/tools', 'build/nodes', 'build/ext',
   'build/panel', 'build/mcp/stdio.js', 'build/skills', 'build/multiTenant/installed.json']
 
+// Flow looks for an installed Edge or Chrome in these machine-wide Windows folders.
+export function programFolders(parent = process.env) {
+  return Object.fromEntries(['ProgramFiles', 'ProgramFiles(x86)'].filter(key => parent[key]).map(key => [key, parent[key]]))
+}
+
 async function launchService(root, runtime, signal, invokeDesktop) {
   const env = await prepareProcessHome(join(root, 'home'))
   const port = await hostPort(join(root, 'port.json'))
@@ -41,6 +46,7 @@ async function launchService(root, runtime, signal, invokeDesktop) {
     cwd: runtime,
     env: {
       ...env,
+      ...programFolders(),
       PATH: [runtime, process.env.PATH || env.PATH].join(delimiter),
       NODE_ENV: 'production',
       TOONFLOW_DATA_DIR: join(root, 'data'),

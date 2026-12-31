@@ -60,8 +60,9 @@ lifecycle actions or supply the panel rectangle. The guest has its own origin,
 storage and permissions. Credentials and child logs stay out of renderer state.
 Folders chosen through the native picker retain their canonical paths per account.
 The visible guest's main frame can invoke window controls.
-Canvas import signs in through a browser profile kept by Flow and never attaches
-to the user's browser.
+On Windows the child also receives the machine-wide program folders, so canvas
+import and browser tools can find an installed Edge or Chrome. Canvas import signs
+in through a browser profile kept by Flow and never attaches to the user's browser.
 
 Toonflow selects the startup mode from its own saved configuration. A confirmed
 relaunch or device switch restarts the plugin process. Paired devices use

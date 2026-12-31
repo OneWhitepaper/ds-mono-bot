@@ -63,7 +63,7 @@ async function fixture(t, overrides = {}) {
     await rm(root, { recursive: true, force: true, maxRetries: 4 })
   })
   async function bundle() {
-    for (const path of ['tools', 'nodes', 'ext', 'skills']) await mkdir(join(runtime, 'build', path), { recursive: true })
+    for (const path of ['tools', 'nodes', 'ext', 'panel', 'skills']) await mkdir(join(runtime, 'build', path), { recursive: true })
     for (const path of ['upstream.json', 'build/web/index.html', 'build/server/momo-host.js', 'build/mcp/stdio.js',
       'build/multiTenant/installed.json', process.platform === 'win32' ? 'bun.exe' : 'bun']) {
       await mkdir(dirname(join(runtime, path)), { recursive: true })

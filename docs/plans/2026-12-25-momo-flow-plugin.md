@@ -12,7 +12,7 @@ projects and settings available for a later install.
 Build the pinned MIT-licensed application from the `plugins/Toonflow-app` Git
 submodule (fetch the exact commit if absent), using the matching
 Bun executable on the target OS and architecture. Bundle the web app, server,
-nodes, tools, extensions, MCP support and skills together as desktop resources
+nodes, tools, extensions, panels, MCP support and skills together as desktop resources
 outside the asar. Include the upstream source archive, license and dependency
 notices. Apply the patches and Vue components from `app/flow` to a disposable
 checkout and use the same MoMo Flow icon as the desktop catalog. Fingerprint
@@ -60,6 +60,8 @@ lifecycle actions or supply the panel rectangle. The guest has its own origin,
 storage and permissions. Credentials and child logs stay out of renderer state.
 Folders chosen through the native picker retain their canonical paths per account.
 The visible guest's main frame can invoke window controls.
+Canvas import signs in through a browser profile kept by Flow and never attaches
+to the user's browser.
 
 Toonflow selects the startup mode from its own saved configuration. A confirmed
 relaunch or device switch restarts the plugin process. Paired devices use
@@ -71,6 +73,9 @@ native preload. Access to the site follows Toonflow's own authentication rules.
 On navigation or reload discard stale placement requests. On service failure
 close the view and present retry. On account change or exit close the view and
 stop the process. Install checks the bundled runtime before recording success.
+
+An upgrade replaces the bundled tools installed by the previous version. Tools the
+user edited, removed or installed separately stay as they are.
 
 ## Acceptance
 

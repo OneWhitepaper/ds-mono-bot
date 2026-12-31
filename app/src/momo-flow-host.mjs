@@ -16,7 +16,7 @@ const executable = process.platform === 'win32' ? 'bun.exe' : 'bun'
 const preload = fileURLToPath(new URL('./momo-flow-preload.cjs', import.meta.url))
 const entry = 'build/server/momo-host.js'
 const required = [executable, entry, 'upstream.json', 'build/web/index.html', 'build/tools', 'build/nodes', 'build/ext',
-  'build/mcp/stdio.js', 'build/skills', 'build/multiTenant/installed.json']
+  'build/panel', 'build/mcp/stdio.js', 'build/skills', 'build/multiTenant/installed.json']
 
 async function launchService(root, runtime, signal, invokeDesktop) {
   const env = await prepareProcessHome(join(root, 'home'))

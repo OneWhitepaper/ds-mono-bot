@@ -96,13 +96,14 @@ const { createApp } = await import('@toonflow/server/app')
 const app = await createApp({
   webRoot: resolve(root, 'build/web'), appVersion: version, dataDirectory,
   toolsRoot: resolve(root, 'build/tools'), nodesRoot: resolve(root, 'build/nodes'),
-  extRoot: resolve(root, 'build/ext'), skillsRoot: resolve(root, 'build/skills'),
+  extRoot: resolve(root, 'build/ext'), panelRoot: resolve(root, 'build/panel'),
+  skillsRoot: resolve(root, 'build/skills'),
   pluginRevision: revision,
 })
 const { closeBrowsers } = await import('@toonflow/server/browser')
 const { initializeMcpRuntime, stopMcpRuntime } = await import('@toonflow/server/mcp')
 const { startAutomations, stopAutomations } = await import('@toonflow/server/agent/automations')
-const { startMobileLinkRuntime, stopMobileLinkRuntime, suspendMobileLinkRuntime, getMobileLinkStatus } =
+const { assertConnectionTarget, startMobileLinkRuntime, stopMobileLinkRuntime, suspendMobileLinkRuntime } =
   await import('@toonflow/server/mobileLink')
 const { createRemoteConnection } = await import('@toonflow/server/remoteConnection')
 const { languageRequest, translateMessage } = await import('@toonflow/server/i18n')
@@ -136,17 +137,8 @@ let origin
 const multiTenant = app.locals.multiTenant
 
 function validateTarget(source) {
-  const target = new URL(source)
-  const sharing = getMobileLinkStatus(app)
-  if (sharing.hubEnabled) {
-    throw Object.assign(new Error(translateMessage('请先在设置 → 设备互联中关闭“允许其他设备连接”')), { status: 409 })
-  }
-  const loopback = /^(127\.|localhost$|\[::1\]$)/.test(target.hostname)
-  const targetPort = Number(target.port || (target.protocol === 'https:' ? 443 : 80))
-  if ([...sharing.addresses, sharing.publicUrl, origin, desktopOrigin].includes(target.origin) ||
-      (loopback && [sharing.port, server.address().port, Number(new URL(desktopOrigin).port)].includes(targetPort))) {
-    throw new Error(translateMessage('不能连接当前设备自己的服务地址'))
-  }
+  // Neither this gateway nor the native bridge can be the paired device.
+  for (const local of [origin, desktopOrigin]) assertConnectionTarget(app, source, Number(new URL(local).port))
 }
 
 function authorizeGuest(req, res, next) {

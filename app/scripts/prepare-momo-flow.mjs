@@ -24,8 +24,8 @@ const logoFile = join(appDir, 'assets/momo-canvas-brush.ico')
 const work = join(appDir, '.toonflow', 'work')
 const cache = join(work, 'cache')
 const repository = 'https://github.com/HBAI-Ltd/Toonflow-app.git'
-const revision = '51faf98863adbcdfce8058bd8cf01cc772f4f53f'
-const version = '2.1.0'
+const revision = '0f38ac1230179ee64445e81625e397d17d1a36b8'
+const version = '2.2.0'
 const bunVersion = '1.4.5'
 const executable = process.platform === 'win32' ? 'bun.exe' : 'bun'
 const platform = process.platform === 'win32' ? 'windows' : process.platform
@@ -123,12 +123,13 @@ async function writeNotices(source, stage) {
 
 const required = [
   executable, 'LICENSE', 'BUN-LICENSE.md', 'THIRD-PARTY-NOTICES.txt',
-  'build/web/index.html', 'logo.ico', 'upstream.json', 'Toonflow-app.tar.gz',
+  'build/web/index.html', 'build/web/locales/keys.json', 'logo.ico', 'upstream.json', 'Toonflow-app.tar.gz',
   'build/server/index.js', 'build/server/momo-host.js',
   'build/server/ffmpegWorker.js', 'build/server/localModelProcess.js', 'build/server/sandboxProcess.js',
   'build/server/node_modules/@firecrawl/anydoc-wasm/anydoc_wasm_bg.wasm',
   'build/mcp/stdio.js', 'build/nodes/textNode.umd.js', 'build/tools/canvas.tool.js',
   'build/ext/canvasNode.ext.js', 'build/skills/canvas', 'build/multiTenant/installed.json',
+  ...['ecommerceStudio', 'shortDramaStudio', 'videoRemake'].map(name => 'build/panel/' + name + '.panel.js'),
 ]
 
 // Work on the disposable checkout only. Keep the index as the expected source
@@ -182,7 +183,7 @@ async function build(source, stage) {
   // Bun creates node.exe and bun.exe aliases beside the compiler for build scripts.
   await rm(join(stage, 'bun-node'), { recursive: true, force: true })
   await mkdir(join(stage, 'build'))
-  for (const group of ['web', 'server', 'mcp', 'nodes', 'tools', 'ext', 'skills', 'multiTenant']) {
+  for (const group of ['web', 'server', 'mcp', 'nodes', 'tools', 'ext', 'panel', 'skills', 'multiTenant']) {
     await rename(join(source, 'build', group), join(stage, 'build', group))
   }
   await copyFile(join(source, 'LICENSE'), join(stage, 'LICENSE'))

@@ -249,6 +249,11 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v4
+      # The Windows x64 package builds MoMo Go from the SayHand source that plugins/SayHand pins.
+      # Fetch that submodule only: prepare-momo-flow.mjs fetches the pinned Toonflow commit itself.
+      - name: Fetch the pinned SayHand source
+        working-directory: ${{ github.workspace }}
+        run: git submodule update --init --recursive plugins/SayHand
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'

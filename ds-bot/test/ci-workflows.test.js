@@ -1111,4 +1111,24 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainPkgPush.mobile_ios, 'false')
     assert.equal(mainPkgPush.mobile_android, 'false')
   })
+
+  it('Windows x64 package jobs fetch the pinned SayHand source before they package', () => {
+    // before-pack.mjs builds MoMo Go from plugins/SayHand for win-x64 and stops when the submodule is
+    // not checked out. actions/checkout leaves submodules out unless a step asks for them.
+    const jobs = [
+      ['package.yml', 'app-package'],
+      ['nightly-release.yml', 'package-windows'],
+      ['release.yml', 'app-windows'],
+    ]
+    for (const [file, name] of jobs) {
+      const job = loadWorkflow(file).jobs[name]
+      assert.equal(job['runs-on'], 'windows-latest', `${file} ${name}`)
+      const fetch = job.steps.findIndex((s) => /git submodule update --init\b.* plugins\/SayHand\b/u.test(String(s.run || '')))
+      const pack = job.steps.findIndex((s) => /^npm run dist\b/u.test(String(s.run || '').trim()))
+      assert.ok(fetch > 0, `${file} ${name} fetches plugins/SayHand after checkout`)
+      assert.ok(pack > fetch, `${file} ${name} fetches plugins/SayHand before npm run dist`)
+      // The job's default directory is app/, where the submodule path does not resolve.
+      assert.equal(job.steps[fetch]['working-directory'], '${{ github.workspace }}', `${file} ${name}`)
+    }
+  })
 })

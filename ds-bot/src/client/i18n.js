@@ -370,7 +370,8 @@ export function hostText(message) {
   const lang = resolveLangKey(language())
   if (lang === 'en') return normalized
   const pack = loadedPacks.get(lang)
-  if (pack?.dict && Object.hasOwn(pack.dict, normalized)) return t(normalized)
+  // The registered dictionary layers the MoMo copy over the pack; host messages can live in either.
+  if (pack?.dict && Object.hasOwn(DICTIONARY[lang] ?? pack.dict, normalized)) return t(normalized)
   for (const [pattern, template] of HOST_ERROR_TABLE[lang] ?? []) {
     if (pattern.test(normalized)) return normalized.replace(pattern, template)
   }

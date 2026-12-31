@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -160,7 +160,9 @@ test('local read runs through Harness pipeline and path escapes are refused befo
   const testInput = file => body('return await tools.read({ file_path: ' + JSON.stringify(file) + ' })')
   const good = await f.endpoint('test', testInput('sample.txt'), meta)
   assert.equal(good.outcome, 'triggered', JSON.stringify(good))
-  assert.deepEqual(f.reads, [join(f.cwd, 'sample.txt')])
+  // The check resolves the file to its canonical name, which differs from the temporary folder's
+  // given name where that is a Windows short name (RUNNER~1) or a macOS symlink (/var).
+  assert.deepEqual(f.reads, [join(await realpath(f.cwd), 'sample.txt')])
   assert.equal((await f.endpoint('test', testInput('../outside.txt'), meta)).outcome, 'error')
   assert.equal(f.reads.length, 1)
   assert.equal((await f.endpoint('test', body('return tools.write({file_path:"sample.txt",content:"new"})'), meta)).outcome, 'error')

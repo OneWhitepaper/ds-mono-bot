@@ -179,6 +179,8 @@ test('nobody is asked after a short break, when it is off, or when little would 
     await t.test(name, async (t) => {
       const bot = await boot(t, options)
       await bot.say('Write the quarterly report.')
+      // A slow runner can still be writing the first note when the next turn cancels it.
+      if (name === 'short') await bot.noted()
       await pause(150)
       await bot.say('Plan a trip to Kyoto.')
       assert.equal(bot.current(), 'm1')

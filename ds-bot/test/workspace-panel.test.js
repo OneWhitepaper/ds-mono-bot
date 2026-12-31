@@ -4077,7 +4077,8 @@ test('open_document authorizes the current chat workspace and sends a one-shot d
   const action = decoder.decode((await first.read()).value)
   assert.match(action, /^event: workspace-document-preview\n/)
   assert.deepEqual(JSON.parse(action.split('\n')[1].slice(6)), {
-    sessionId: 'b1', botId: 'b1', root: realpathSync(workDir), path: 'index.html',
+    // The Host canonicalizes the root with the native realpath, which expands a Windows short name (RUNNER~1).
+    sessionId: 'b1', botId: 'b1', root: realpathSync.native(workDir), path: 'index.html',
   })
   assert.deepEqual(remote, [])
   await first.cancel()

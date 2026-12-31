@@ -2019,6 +2019,8 @@ export function assembleTeamActions({
     canOpenRightStart: () => Boolean(host.canOpenRightStart?.()),
     openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: sessionId => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {}),
+    // Desktop uses its own registry; keep a stable empty Harness source there.
+    sideApps: host.sideApps ?? createSource([]),
 
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),
     referenceChat: (sessionId, arg) => host.referenceChat?.(sessionId, arg),

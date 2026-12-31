@@ -4,7 +4,7 @@ import { formatTokens, runStatsOf, usageOf } from './bot-figures.js'
 import { currentPart, messageClock } from './text.js'
 import { PlusIcon, CheckIcon, ClockIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotMark, BotAvatar } from './mark.js'
-import { GlobeIcon, Favicon, PanelMenu, menuItemFor, sideAppMenuItems } from './browser-menu.js'
+import { GlobeIcon, Favicon, PanelMenu, menuItemFor, sideAppMenuItems, useHarnessSideAppItems } from './browser-menu.js'
 import { sideAppsVersion, subscribeSideApps } from './side-apps.js'
 import { browserPaneMode } from './browser-plugin-mode.js'
 import { drawerMenuKeys } from './side-model.js'
@@ -286,6 +286,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
   useEscape(cancelRename, editing)
   const [error, setError] = useState('')
   const bot = owner
+  const harnessItems = useHarnessSideAppItems(actions, Boolean(bot || room))
   const tabs = [
     'details',
     ...(hasWorkersTab ? ['workers'] : []),
@@ -346,7 +347,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
     canStart: actions.canOpenRightStart?.() === true,
   }).map(key => menuItemFor(key, actions, sessionId))
   const pluginMore = (bot !== undefined || room !== undefined)
-    ? sideAppMenuItems(sessionId, actions, id => (onSelectSideApp ? onSelectSideApp(id) : actions.setPanelView?.(id)), extraMenuItems)
+    ? sideAppMenuItems(sessionId, actions, id => (onSelectSideApp ? onSelectSideApp(id) : actions.setPanelView?.(id)), [...harnessItems, ...(Array.isArray(extraMenuItems) ? extraMenuItems : [])])
     : []
   const more = pluginMore.length > 0
     ? (baseMore.length > 0 ? [...baseMore, { sep: true }, ...pluginMore] : pluginMore)

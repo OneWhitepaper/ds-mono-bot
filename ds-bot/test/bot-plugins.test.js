@@ -5580,6 +5580,7 @@ test('activateFallback logs redacted diagnostics and buildPluginsView propagates
 test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits, pre-startup partial helpers, and enforceBundleGateAlignment read-only aborts (#2730)', async (t) => {
   // 1. A -> B -> A revert while B is in flight + B -> C external edit mid-pass.
   let bGate = null
+  let mountingB = Promise.withResolvers()
   const { rt, stop } = startRuntime({
     state: {
       version: 1,
@@ -5595,7 +5596,10 @@ test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits,
     id: 'provider-b',
     name: 'Provider B',
     async mount() {
-      if (bGate) await bGate.promise
+      if (bGate) {
+        mountingB.resolve()
+        await bGate.promise
+      }
       return { dispose() {} }
     },
   })))
@@ -5614,7 +5618,7 @@ test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits,
   rt.state.plugins.slots.browser = 'provider-b'
   const runB = rt.onPluginsStoreSync()
   assert.ok(runB, 'A -> B schedules reconcileAll')
-  await delay(20)
+  await mountingB.promise
   rt.state.plugins.slots.browser = 'builtin:bot-browser'
   const runBackToA = rt.onPluginsStoreSync()
   assert.ok(runBackToA, 'in-flight A -> B -> A revert must not short-circuit on lastSyncSignature')
@@ -5626,9 +5630,10 @@ test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits,
 
   // Transition A -> B, mutate store to C mid-pass WITHOUT calling onPluginsStoreSync until runB finishes.
   bGate = Promise.withResolvers()
+  mountingB = Promise.withResolvers()
   rt.state.plugins.slots.browser = 'provider-b'
   const runB2 = rt.onPluginsStoreSync()
-  await delay(20)
+  await mountingB.promise
   rt.state.plugins.slots.browser = 'provider-c'
   bGate.resolve()
   bGate = null

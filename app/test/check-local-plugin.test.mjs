@@ -192,7 +192,9 @@ test('development preparation refreshes changed, new and removed host files with
   })
   const booted = JSON.parse(output.split('\n').find(line => line.startsWith('MOMO_PLUGIN_FIXTURE=')).slice('MOMO_PLUGIN_FIXTURE='.length))
   assert.equal(booted.revision, 'current')
-  assert.equal(booted.root, pathToFileURL(realpathSync(join(installed, 'index.js'))).href)
+  // The loader reports the file by its canonical name. On Windows the temporary folder can be given
+  // by its short name (RUNNER~1), which only the native realpath expands to that canonical name.
+  assert.equal(booted.root, pathToFileURL(realpathSync.native(join(installed, 'index.js'))).href)
 })
 
 test('matching plugin files still require the installed interpreter and its pinned parser', async t => {

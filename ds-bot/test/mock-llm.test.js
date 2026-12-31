@@ -68,6 +68,24 @@ test('code-mode smoke calls run_code only when offered and reports its result', 
   assert.equal((await call(url, messages, ['run_code'])).text, 'Code-mode failed: CODE_MODE_OK')
 })
 
+test('capability lookup reports original MCP names, not normalized SDK paths', async t => {
+  const url = await startMock(t)
+  for (const name of ['tool_search', 'mcp_search']) {
+    const messages = [{ role: 'user', content: '查能力 smoke' }]
+    const { tools: [lookup] } = await call(url, messages, [name])
+    assert.equal(lookup.name, name)
+    assert.deepEqual(lookup.input, name === 'tool_search' ? { query: 'smoke', unlock: false } : { query: 'smoke' })
+    const content = name === 'tool_search'
+      ? '- mcp.smoke_echo.echo (mcp__smoke-echo__echo): Echo'
+      : '[{"name":"mcp__smoke-echo__echo"}]'
+    messages.push(
+      { role: 'assistant', content: [{ type: 'tool_use', ...lookup }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: lookup.id, content }] },
+    )
+    assert.match((await call(url, messages, [name])).text, /工具 mcp__smoke-echo__echo；技能 无$/)
+  }
+})
+
 test('a tool that Code Mode keeps for scripts is called in one, and its result read as usual', async t => {
   const { renderScriptSdk } = await import('../src/host/code-mode/sdk-gen.js')
   const url = await startMock(t)

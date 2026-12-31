@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile as realExecFile, execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { createMacUpdater, MAC_SWAP_SCRIPT, parseSha256Sums, resolveMacAppBundle } from '../src/mac-updater.mjs'
 import { isNewer, parseVersion, RELEASES_URL, watchUpdates } from '../src/updates.mjs'
 import { GITHUB_LATEST_RELEASE_WEB_URL, GITHUB_RELEASES_ATOM_URL } from '../src/update-feed-helpers.mjs'
+import { assertMoMoSigningChecks, buildAdHocComputerHelper, fixtureSigningVerifier } from './helpers/mac-signing.mjs'
 
 const quietLog = () => {
   const lines = []
@@ -1075,11 +1076,12 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     const exe = join(macosDir, 'MoMo bot')
     writeFileSync(exe, `#!/bin/sh\necho "${version}"\n`)
     chmodSync(exe, 0o755)
+    buildAdHocComputerHelper(appPath, version)
     execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', appPath])
     return appPath
   }
 
-  test('downloads real zip, preserves symlinks + ad-hoc seal, and atomically swaps bundle on exit', async (t) => {
+  test('downloads real zip, checks MoMo signing policy, preserves seals and symlinks, and atomically swaps bundle', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'ds-bot-mac-real-contract-'))
     t.after(() => rmSync(root, { recursive: true, force: true }))
 
@@ -1129,6 +1131,7 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     const bundle = resolveMacAppBundle(join(targetApp, 'Contents', 'MacOS', 'MoMo bot'))
     assert.deepEqual(bundle, { eligible: true, appPath: targetApp })
 
+    const signingCalls = []
     const updater = createMacUpdater({
       current: '0.4.0',
       arch: process.arch,
@@ -1136,6 +1139,7 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
       stagingRoot,
       logFile,
       pid: dummy.pid,
+      execFile: fixtureSigningVerifier(realExecFile, signingCalls),
       quit: () => { dummy.kill('SIGTERM') },
       log: quietLog(),
     })
@@ -1152,6 +1156,7 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     assert.equal(latest.version, '0.4.1')
     assert.equal(await latest.downloaded, true)
     assert.equal(updates.state().phase, 'downloaded')
+    assertMoMoSigningChecks(signingCalls)
 
     // Trigger install with relaunch=false so the test never pops an open GUI window.
     updater.quitAndInstall(true, false)
@@ -1181,6 +1186,33 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', targetApp])
     const xattrs = execFileSync('/usr/bin/xattr', [targetApp], { encoding: 'utf8' })
     assert.equal(xattrs.includes('com.apple.quarantine'), false, 'no quarantine xattr on updated app')
+  })
+
+  test('rejects an ad-hoc signed update under the MoMo Developer ID policy', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'momo-mac-update-untrusted-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const appPath = buildRealSignedApp(root, '0.4.1')
+    const assetName = `MoMo-Bot-0.4.1-mac-${process.arch}.zip`
+    const zipFile = join(root, assetName)
+    execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', appPath, zipFile])
+    const zipBytes = readFileSync(zipFile)
+    const rel = makeRelease('0.4.1', { arch: process.arch })
+    const updater = createMacUpdater({
+      current: '0.4.0', arch: process.arch, appPath,
+      stagingRoot: join(root, 'staging'), log: quietLog(),
+      spawn: () => { throw new Error('untrusted update must never install') },
+      fetch: async url => {
+        if (url.includes('api.github.com')) return makeResponse([rel], { url })
+        if (url.endsWith('SHA256SUMS.txt')) return makeResponse(`${sha256Hex(zipBytes)}  ${assetName}\n`, { url })
+        return makeResponse(zipBytes, { url })
+      },
+    })
+    const updates = watchUpdates({ updater, beforeInstall: async () => {}, log: quietLog() })
+    t.after(updates.stop)
+    const latest = await updates.latest()
+    assert.equal(await latest.downloaded, false)
+    assert.equal(updates.state().phase, 'failed')
+    assert.deepEqual(readdirSync(join(root, 'staging')), [])
   })
 
   test('rejects a zip whose signed bundle was tampered with and leaves target untouched', async (t) => {
@@ -1228,11 +1260,13 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     t.after(() => server.close())
     baseUrl = `http://127.0.0.1:${String(server.address().port)}`
 
+    const signingCalls = []
     const updater = createMacUpdater({
       current: '0.4.0',
       arch: process.arch,
       appPath: targetApp,
       stagingRoot: join(root, 'staging'),
+      execFile: fixtureSigningVerifier(realExecFile, signingCalls),
       log: quietLog(),
     })
 
@@ -1242,6 +1276,7 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     const latest = await updates.latest()
     assert.equal(await latest.downloaded, false)
     assert.equal(updates.state().phase, 'failed')
+    assert.equal(signingCalls.length, 1, 'the actual seal fails before helper or Gatekeeper acceptance')
     assert.equal(execFileSync(join(targetApp, 'Contents', 'MacOS', 'MoMo bot'), [], { encoding: 'utf8' }).trim(), '0.4.0')
   })
 
@@ -1321,11 +1356,13 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     let quitCalled = 0
     const spawned = []
     const swapPrefsCommits = []
+    const signingCalls = []
     const updater = createMacUpdater({
       current: '0.4.15',
       arch: process.arch,
       appPath: targetApp,
       stagingRoot,
+      execFile: fixtureSigningVerifier(realExecFile, signingCalls),
       quit: () => { quitCalled += 1 },
       onWillQuit: (fn) => { quitHook = fn },
       onBeforeRollbackSwap: (version) => { swapPrefsCommits.push(version) },
@@ -1347,6 +1384,8 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
     assert.equal(events.length, 1)
     assert.equal(events[0].version, '0.4.14')
     assert.equal(events[0].isRollback, true)
+    // A rollback is held to the same MoMo signing policy as a forward update.
+    assertMoMoSigningChecks(signingCalls)
     assert.equal(quitHook, null, 'rollback download must not register quit-install hook automatically')
 
     // Explicit quitAndInstall registers the quit hook; prefs must NOT commit until will-quit runs the swap.
@@ -1487,6 +1526,7 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
       arch: process.arch,
       appPath: targetApp,
       stagingRoot,
+      execFile: fixtureSigningVerifier(realExecFile, []),
       log: quietLog(),
     })
     updater.setFeedURL(`${baseUrl}/releases.json`)
@@ -1657,6 +1697,7 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
       arch: process.arch,
       appPath: targetApp,
       stagingRoot,
+      execFile: fixtureSigningVerifier(realExecFile, []),
       onWillQuit: (fn) => { quitHook = fn },
       spawn: (cmd, args, opts) => { spawned.push({ cmd, args, opts }); return { unref() {} } },
       log: quietLog(),
@@ -1747,6 +1788,7 @@ describe('createMacUpdater (real macOS bundle contract)', { skip: process.platfo
       arch: process.arch,
       appPath: targetApp,
       stagingRoot,
+      execFile: fixtureSigningVerifier(realExecFile, []),
       quit: () => {},
       onWillQuit: (fn) => { quitHook = fn },
       onBeforeRollbackSwap: () => { throw new Error('ENOSPC') },

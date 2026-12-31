@@ -12,7 +12,7 @@ import { chatRoom } from './chat-room.js'
 import { SPRING_LEAD, SPRING_LIST, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, SPRING_TRAIL, glideHome, reducedMotion, spring, stopGlide, stepMenuFocus, useMorph } from './motion.js'
 import { FLIGHT_ENDS, INTENT_MS, createFlight, flightEnd, flightStart, planFlight, uniqueIds } from './mark-flight.js'
 import { DetailsDrawer } from './details-drawer.js'
-import { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems } from './browser-menu.js'
+import { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems, useHarnessSideAppItems } from './browser-menu.js'
 export { Favicon, GlobeIcon, PanelMenu, PlusTabIcon, menuItemFor, sideAppMenuItems }
 import { SideChatView } from './side-chat.js'
 import { WorkerMark, WorkerPane } from './worker-view.js'
@@ -406,7 +406,8 @@ export function PanelStrip({ bot, roomSubject, subject, workers = [], worker = n
     canFiles: actions.canOpenFiles?.() === true,
     canStart: actions.canOpenRightStart?.() === true,
   }).map(key => menuItemFor(key, actions, key === 'browser' || key === 'new-tab' ? browserId : subject))
-  const extraItems = sideAppMenuItems(subject, actions, onView, workspace?.menuItems, { hasSubjectDetails })
+  const harnessItems = useHarnessSideAppItems(actions, Boolean(bot || roomSubject))
+  const extraItems = sideAppMenuItems(subject, actions, onView, [...harnessItems, ...(Array.isArray(workspace?.menuItems) ? workspace.menuItems : [])], { hasSubjectDetails })
   const items = extraItems.length > 0
     ? (baseItems.length > 0 ? [...baseItems, { sep: true }, ...extraItems] : extraItems)
     : baseItems

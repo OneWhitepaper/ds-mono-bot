@@ -1499,12 +1499,14 @@ export function install(rt) {
   // agent that is gone stays the Bot's: its turn fails with the repair card. So does
   // a model whose provider could not be listed: a failed request says nothing about
   // what the provider serves.
-  async function desiredModel(bot) {
+  async function desiredModel(bot, { deferPendingCloud = false } = {}) {
     if (!bot.model) return undefined
     if (isLocal(bot.model)) return bot.model
     const { entries, failed } = await listedCatalog()
     if (entries.some(entry => entry.ref === bot.model)) return bot.model
-    if (rt.isRetiredMoMoModel?.(bot.model)) {
+    const cloud = rt.unlistedMoMoModelState?.(bot.model)
+    if (cloud === 'pending') return deferPendingCloud ? undefined : bot.model
+    if (cloud === 'retired') {
       const route = splitRef(bot.model)
       throw Object.assign(new Error('This MoMo Cloud model is no longer available. Choose an available model.'), { code: 'session/model-unavailable', ...route })
     }
@@ -1947,7 +1949,9 @@ export function install(rt) {
       applyDone.resolve()
     }
     try {
-    const ref = await desiredModel(bot)
+    // A normal sync runs again when the adapter appears. Explicit changes still
+    // go through session validation so an unavailable selection cannot be saved.
+    const ref = await desiredModel(bot, { deferPendingCloud: !force && !forceSessions?.size })
     if (!passCurrent()) return undefined
     if (ref === undefined) {
       settleInFlightApply()

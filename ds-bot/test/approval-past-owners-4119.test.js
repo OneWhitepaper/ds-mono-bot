@@ -962,7 +962,12 @@ test('P1-1: SQLite approval fallback excludes archived/switching group segments,
       roomActive: () => false,
       workingInRoom: () => [],
       roomWorkView: () => ({}),
-      sendUser: async ({ requestId }) => { sentRequestId = requestId; return { ok: true } },
+      sendUser: async ({ requestId }) => {
+        sentRequestId = requestId
+        // A queued prompt is not allowed to claim a room approval on save.
+        assert.equal(rt.prepareApiGroupPrompt(requestId)('r1-relay'), true)
+        return { ok: true }
+      },
       stopRoom: async () => {},
       stopBot: async () => {},
       roomWorkSnapshot: () => ({ state: 'idle', members: [] }),
@@ -1044,6 +1049,9 @@ test('P1-1: SQLite approval fallback excludes archived/switching group segments,
   await ticks()
   const live1 = rt.approvalsView().find(e => e.sessionId === 'g-b1-live')
   assert.ok(live1)
+  assert.equal(runs.getRunForPrincipal(runId, principal).run?.status, 'waiting_human')
+  assert.equal(runs.getRunForPrincipal(runId, principal).run?.pendingAction?.actionId, live1.id)
+  await rt.save()
   assert.equal(runs.getRunForPrincipal(runId, principal).run?.status, 'waiting_human')
   assert.equal(runs.getRunForPrincipal(runId, principal).run?.pendingAction?.actionId, live1.id)
 

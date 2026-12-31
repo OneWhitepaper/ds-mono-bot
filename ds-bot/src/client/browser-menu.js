@@ -1,11 +1,12 @@
 // Shared right-panel menu and tab icon primitives extracted from browser-pane.js
 // so details-drawer.js and browser-pane.js stay strictly acyclic.
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { CheckIcon, FileIcon, FolderIcon, LayersIcon, SideIcon, TerminalIcon } from './icons.js'
+import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { CheckIcon, FileIcon, FolderIcon, LayersIcon, PuzzleIcon, SideIcon, TerminalIcon } from './icons.js'
 import { stepMenuFocus, useLinger } from './motion.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { NEW_WORKER } from './side-model.js'
 import { menuSideApps } from './side-apps.js'
+import { emptySideApps } from './side-app-launcher.js'
 import { t } from './i18n.js'
 
 const icon = (paths, strokeWidth = 1.5) => function BrowserIcon() {
@@ -96,6 +97,18 @@ export function menuItemFor(key, actions, subject) {
     case 'start': return { key, icon: PanelStartIcon, label: t('Start page'), onPick: report(() => actions.openRightStart()) }
     default: return { sep: true }
   }
+}
+
+// Harness right-sidebar extensions with a guide entry, as `createSideAppLauncher`
+// lists them in DSH Web. Picking one opens the native Harness right sidebar.
+export function useHarnessSideAppItems(actions, enabled) {
+  const source = (enabled && actions?.sideApps) || emptySideApps
+  return useSyncExternalStore(source.subscribe, source.getSnapshot).map(entry => ({
+    key: `harness-side-app:${JSON.stringify([entry.providerId, entry.id])}`,
+    icon: entry.icon ?? PuzzleIcon,
+    label: entry.title(),
+    onPick: entry.open,
+  }))
 }
 
 export function sideAppMenuItems(subject, actions, onView, extraItems = [], options = undefined) {

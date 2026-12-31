@@ -90,6 +90,17 @@ async function delegatedFixture(t, name) {
   return { ...f, sent, service, api, save: () => api('save', { sessionId: 'source', draftId: draft.draftId, workflow: definition }) }
 }
 
+test('a blocked turn offers no automatic suggestion and still refuses explicit capture', async t => {
+  const f = await fixture(t)
+  const service = createWorkflowService(f.rt, { ...f.options, capture: async () => {
+    throw Object.assign(new Error('Administration cannot be captured.'), { code: 'workflow/unsafe-tool' })
+  } })
+  t.after(() => service.dispose())
+  const preview = localOnly => service.endpoint('preview', { sessionId: 'source', turn: 12, localOnly }, undefined, allowed)
+  assert.equal(await preview(true), null)
+  await assert.rejects(preview(false), { code: 'bot/refused' })
+})
+
 test('local capture preview derives a draft without calling the model', async t => {
   const f = await fixture(t)
   let modelCalls = 0

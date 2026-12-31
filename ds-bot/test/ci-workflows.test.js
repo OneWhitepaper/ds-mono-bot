@@ -388,15 +388,28 @@ describe('CI workflow separation and path classification', () => {
     assert.match(macMatrixInclude, /needs\.changes\.outputs\.app_package_macos_x64 == 'true'/u)
     assert.match(macMatrixInclude, /macos-26-intel/u)
     assert.match(macMatrixInclude, /macos-latest/u)
+    const macSteps = pkgWf.jobs['app-package-macos'].steps
+    const icons = macSteps.findIndex(step => step.name === 'Restore IconServices on the hosted Intel VM')
+    const native = macSteps.findIndex(step => step.name === 'Test and build the native MoMo helper')
+    assert.ok(icons >= 0 && icons < native)
+    assert.equal(macSteps[icons].if, "matrix.runner == 'macos-26-intel'")
+    assert.match(macSteps[icons].run, /RUNNER_TEMP/u)
+    assert.match(macSteps[icons].run, /EnvironmentVariables\.MTL_ERROR_MODE/u)
+    assert.match(macSteps[icons].run, /launchctl bootstrap/u)
+    assert.match(macSteps[native].run, /swift test --parallel --num-workers 1/u)
+    assert.doesNotMatch(macSteps[native].run, /--skip|--filter|MTL_ERROR_MODE/u)
+    assert.match(macSteps[native].run, /swift build --configuration release/u)
 
     // scan must depend on changes so schedule/dispatch runs pin every job to one immutable SHA.
     assert.equal(testWf.jobs.scan.needs, 'changes')
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
       const changesCheckout = wf.jobs.changes.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
-      assert.match(
+      // A scheduled run has no ref of its own to pass: checkout then takes the default branch,
+      // so the Nightly keeps running whether the mainline is named dev or main.
+      assert.equal(
         String(changesCheckout?.with?.ref || ''),
-        /github\.event_name == 'schedule' && 'dev'/,
-        `${name} changes job must check out dev on schedule runs`
+        "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.ref || '' }}",
+        `${name} changes job must check out the default branch on schedule runs and the requested ref on dispatch`
       )
       for (const [jobId, job] of Object.entries(wf.jobs)) {
         if (jobId === 'changes') continue
@@ -450,6 +463,11 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(pub.if || ''), /github\.repository == 'OneWhitepaper\/ds-mono-bot'/)
     assert.match(String(pub.if || ''), /refs\/heads\/main/)
     assert.match(String(pub.if || ''), /github\.event_name == 'schedule'/)
+    // A scheduled image is offered as :dev only when the default branch it was built from is dev.
+    const buildMeta = testWf.jobs.docker.steps.find((s) => s.id === 'build-meta')
+    assert.equal(buildMeta?.env?.DEFAULT_BRANCH, '${{ github.event.repository.default_branch }}')
+    assert.match(String(buildMeta?.run || ''), /if \[ "\$DEFAULT_BRANCH" = "dev" \]; then branch=dev; fi/)
+    assert.doesNotMatch(String(buildMeta?.run || ''), /^\s*branch=dev\s*$/m, 'a scheduled run must not label another branch as dev')
     const pubStep = pub.steps.find((s) => s.name === 'Publish the tested image')
     assert.equal(pubStep?.env?.GHCR_BRANCH, '${{ needs.docker.outputs.image_branch }}')
     assert.equal(pubStep?.env?.GHCR_SHA, '${{ needs.docker.outputs.image_sha }}')
@@ -1103,5 +1121,25 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainPkgPush.app_package_linux, 'true')
     assert.equal(mainPkgPush.mobile_ios, 'false')
     assert.equal(mainPkgPush.mobile_android, 'false')
+  })
+
+  it('Windows x64 package jobs fetch the pinned SayHand source before they package', () => {
+    // before-pack.mjs builds MoMo Go from plugins/SayHand for win-x64 and stops when the submodule is
+    // not checked out. actions/checkout leaves submodules out unless a step asks for them.
+    const jobs = [
+      ['package.yml', 'app-package'],
+      ['nightly-release.yml', 'package-windows'],
+      ['release.yml', 'app-windows'],
+    ]
+    for (const [file, name] of jobs) {
+      const job = loadWorkflow(file).jobs[name]
+      assert.equal(job['runs-on'], 'windows-latest', `${file} ${name}`)
+      const fetch = job.steps.findIndex((s) => /git submodule update --init\b.* plugins\/SayHand\b/u.test(String(s.run || '')))
+      const pack = job.steps.findIndex((s) => /^npm run dist\b/u.test(String(s.run || '').trim()))
+      assert.ok(fetch > 0, `${file} ${name} fetches plugins/SayHand after checkout`)
+      assert.ok(pack > fetch, `${file} ${name} fetches plugins/SayHand before npm run dist`)
+      // The job's default directory is app/, where the submodule path does not resolve.
+      assert.equal(job.steps[fetch]['working-directory'], '${{ github.workspace }}', `${file} ${name}`)
+    }
   })
 })

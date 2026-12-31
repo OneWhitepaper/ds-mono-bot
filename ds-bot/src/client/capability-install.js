@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as api from './api.js'
 import { hostText, t } from './i18n.js'
 import { NativeSelect, SelectMenu } from './ui/controls.js'
@@ -13,6 +13,11 @@ const statuses = {
 const stages = { files: 'Copying skill files…', credentials: 'Saving credentials…', package: 'Installing package…', connecting: 'Connecting…', saving: 'Saving…', queued: 'Queued' }
 const complete = new Set(['installed', 'connected', 'discovered', 'restart-required'])
 const cancellable = new Set(['review', 'choose-skill', 'waiting-credentials', 'waiting-approval', 'installing'])
+const transient = new Set(['installed', 'connected', 'discovered', 'cancelled', 'removed', 'unavailable'])
+const noticeDuration = 5000
+// Operation IDs are unique. Keep dismissed results out of the composer across
+// session switches without removing their installations from Settings.
+const dismissed = new Set()
 const pollDelay = 1200
 const options = entries => entries.map(([value, label]) => ({ value, label: t(label) }))
 const endpoint = (action, sessionId, body, signal) => api.call(`capability-install-${action}`, { ...(sessionId ? { sessionId } : {}), ...body }, signal)
@@ -146,11 +151,17 @@ function Details({ view }) {
     view.tools?.length ? h('div', { className: 'bt-install-tools' }, h('span', null, t('Available tools')), h('ul', null, view.tools.map((tool, index) => h('li', { key: typeof tool === 'string' ? tool : tool.name ?? index }, typeof tool === 'string' ? tool : tool.name)))) : null)
 }
 
-function ReviewCard({ view, sessionId, readOnly, onChange, onRetry, onSelection }) {
+function ReviewCard({ view, sessionId, readOnly, onChange, onRetry, onSelection, onDismiss }) {
   const [selection, setSelection] = useState(null)
   const request = useRequest(sessionId, readOnly)
   const progress = useInstallProgress(view, sessionId, request, onChange)
-  const { id, status } = view
+  const { id, status, finishedAt } = view
+  useEffect(() => {
+    if (!onDismiss || !transient.has(status)) return
+    const elapsed = finishedAt === undefined ? 0 : Math.max(0, Date.now() - finishedAt)
+    const timer = setTimeout(() => onDismiss(id), Math.max(0, noticeDuration - elapsed))
+    return () => clearTimeout(timer)
+  }, [id, status, finishedAt, onDismiss])
   const disabled = readOnly || request.busy
   const apply = values => request.run('apply', { planId: id, ...values }, onChange)
   const candidates = view.candidates ?? []
@@ -194,6 +205,7 @@ function ReviewCard({ view, sessionId, readOnly, onChange, onRetry, onSelection 
       approval ? button('Allow scripts and install', { primary: true, disabled, onClick: () => apply({ buildApproval: view.buildApproval }) }) : null,
       (status === 'failed' || status === 'cancelled') && onRetry ? button('Retry', { disabled, onClick: () => request.run('resolve', onRetry(), onChange) }) : null,
       progress.error ? button('Check status again', { disabled: request.busy, onClick: progress.retry }) : null,
+      onDismiss && !cancellable.has(status) ? button('Dismiss', { onClick: () => onDismiss(id) }) : null,
       cancellable.has(status) ? button('Cancel installation', { disabled, onClick: () => request.run('cancel', { id }, onChange) }) : null)))
 }
 
@@ -282,6 +294,11 @@ function currentAvailability(operation, row) {
 
 function Dock({ sessionId, readOnly = false, refreshKey }) {
   const [snapshot, setSnapshot] = useState({ operations: [], installed: new Map() })
+  const dismiss = useCallback(id => {
+    dismissed.add(id)
+    if (dismissed.size > 128) dismissed.delete(dismissed.values().next().value)
+    setSnapshot(previous => ({ ...previous, operations: previous.operations.filter(item => item.id !== id) }))
+  }, [])
   const [refresh, setRefresh] = useState(0)
   const changed = useRef(new Map())
   const revision = useRef(0)
@@ -293,7 +310,10 @@ function Dock({ sessionId, readOnly = false, refreshKey }) {
         next.set(change.view.id, change.view)
       } else changed.current.delete(id)
     }
-    setSnapshot({ operations: [...next.values()], installed: new Map((value.installed ?? []).map(row => [row.id, row])) })
+    const cutoff = Date.now() - noticeDuration
+    const operations = [...next.values()].filter(item => !dismissed.has(item.id)
+      && !(transient.has(item.status) && item.finishedAt <= cutoff))
+    setSnapshot({ operations, installed: new Map((value.installed ?? []).map(row => [row.id, row])) })
   }, revision, refresh)
   const update = (before, result) => {
     changed.current.set(before, { view: result, version: ++revision.current })
@@ -302,7 +322,10 @@ function Dock({ sessionId, readOnly = false, refreshKey }) {
   }
   if (!snapshot.operations.length) return null
   return h('section', { className: 'bt-install-stack bt-install-dock', 'aria-label': t('Capability installations') },
-    alert(listError), snapshot.operations.map(operation => h(ReviewCard, { key: operation.id, view: currentAvailability(operation, snapshot.installed.get(operation.installedId)), sessionId, readOnly, onChange: result => update(operation.id, result) })))
+    alert(listError), snapshot.operations.map(operation => h(ReviewCard, {
+      key: operation.id, view: currentAvailability(operation, snapshot.installed.get(operation.installedId)),
+      sessionId, readOnly, onDismiss: dismiss, onChange: result => update(operation.id, result),
+    })))
 }
 
 export function CapabilityInstaller(props) {

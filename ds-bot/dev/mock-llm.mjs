@@ -1070,8 +1070,10 @@ function memoryReview(request) {
 // Schemas of MCP tools are not sent with Code Mode on or while they load on demand, so look
 // them up first, the way a model would.
 function capabilityLookup(tools, filter) {
-  const name = ['tool_search', 'mcp_search'].find(entry => tools.has(entry))
-  return name && tool(name, { query: filter })
+  // Compact results include the registered MCP name. SDK signatures alone
+  // cannot distinguish server names like smoke-echo and smoke_echo.
+  if (tools.has('tool_search')) return tool('tool_search', { query: filter, unlock: false })
+  if (tools.has('mcp_search')) return tool('mcp_search', { query: filter })
 }
 
 // The skills a model would know of: the latest full catalog with the later changes applied

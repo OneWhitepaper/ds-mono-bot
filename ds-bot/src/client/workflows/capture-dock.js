@@ -137,7 +137,7 @@ export function WorkflowCaptureDock({ sessionId, turn, roster, scope }) {
     focusOnOpen.current = event.detail === 0
     setOpen(true)
     if (saved) return
-    if (request.error || preview === null) inspect(Boolean(restored), restored)
+    if (request.error) inspect(Boolean(restored), restored)
     else if ((!preview || preview.decisionStatus === 'pending') && intent !== 'save') setIntent('open')
   }
   const add = () => {
@@ -147,7 +147,7 @@ export function WorkflowCaptureDock({ sessionId, turn, roster, scope }) {
       return
     }
     setIntent('save')
-    if (request.error || preview === null) inspect(Boolean(restored), restored)
+    if (request.error) inspect(Boolean(restored), restored)
   }
   const save = async value => {
     if (saved || !preview?.draftId || !target.allowed || !beginCaptureSave(source, sessionId)) return
@@ -176,8 +176,9 @@ export function WorkflowCaptureDock({ sessionId, turn, roster, scope }) {
     : preview?.decisionStatus === 'unavailable' ? 'No conditions were suggested. Verify any conditional steps before saving.' : ''
   const loadingMessage = preview === null ? 'No replayable actions in this turn.' : request.busy || preview?.decisionStatus === 'pending' ? 'Loading…' : 'Request failed'
   const renewing = restored && !preview?.draftId
-  const showAdd = !saved
+  const showAdd = !saved && preview !== null
   const preparing = !saved && preview && (!preview.draftId || preview.decisionStatus === 'pending')
+  if (preview === null && !saved && !shown) return null
   return h('section', { className: 'bt-workflow-capture', 'aria-label': text('Workflows') },
     h('div', {
       className: 'bt-workflow-capture-pop', id: panelId, 'data-open': String(open),

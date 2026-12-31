@@ -233,6 +233,25 @@ test('a bot in a window without a browser still gets Side chat in the `···`',
   assert.deepEqual(menuKeys(drawer('a', {})), ['side'])
 })
 
+test('Harness Side Apps from the host launcher join the Bot and group `···` menus', () => {
+  const opened = []
+  const entry = { id: 'menu', providerId: 'fixture/notes', kind: 'notes', title: () => 'Notes', open: () => { opened.push('notes') } }
+  const sideApps = { subscribe: () => () => {}, getSnapshot: () => [entry] }
+  const key = 'harness-side-app:["fixture/notes","menu"]'
+  const actions = { canOpenTerminal: () => true, sideApps }
+  const bot = drawer('a', actions)
+  assert.deepEqual(menuKeys(bot), ['side', 'sep', 'terminal', 'sep', key])
+  assert.deepEqual(menuKeys(drawer('g', actions)), ['terminal', 'sep', key])
+  assert.deepEqual(menuKeys(drawer('g', { sideApps })), [key])
+  assert.equal(moreButton(drawer('plain', actions)), null)
+  const item = menuItem(bot, key)
+  assert.equal(item.label, 'Notes')
+  item.onPick()
+  assert.deepEqual(opened, ['notes'])
+  // A host without the launcher keeps the menus as they were.
+  assert.deepEqual(menuKeys(drawer('a', { canOpenTerminal: () => true })), ['side', 'sep', 'terminal'])
+})
+
 test('Start page follows the sidebar tabs when the host supports it', () => {
   let picks = 0
   const actions = {

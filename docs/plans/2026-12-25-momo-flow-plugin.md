@@ -62,7 +62,11 @@ Folders chosen through the native picker retain their canonical paths per accoun
 The visible guest's main frame can invoke window controls.
 On Windows the child also receives the machine-wide program folders, so canvas
 import and browser tools can find an installed Edge or Chrome. Canvas import signs
-in through a browser profile kept by Flow and never attaches to the user's browser.
+in through a browser profile kept by Flow. It connects to the user's own Chrome or
+Edge only when the user selects that option, accepts a warning about its scope and
+allows the connection in the browser. For this the child receives the locations of
+the two browser data folders, not the user's home folder. Flow opens its own tab and
+closes only that tab. If the connection fails, it uses its own profile and says so.
 
 Toonflow selects the startup mode from its own saved configuration. A confirmed
 relaunch or device switch restarts the plugin process. Paired devices use

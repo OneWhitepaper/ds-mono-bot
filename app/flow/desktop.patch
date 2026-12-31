@@ -153,6 +153,19 @@ index e3fe611..e8be853 100644
 +        const handoffPrompt = "调用已交由 MoMo Flow 执行，结果稍后提供";
          return reply({ content: [{ type: "text", text: handoffPrompt }] });
        }
+diff --git a/apps/server/src/utils/canvasImport/browserConnection.ts b/apps/server/src/utils/canvasImport/browserConnection.ts
+index a9b5ba0..04c88bc 100644
+--- a/apps/server/src/utils/canvasImport/browserConnection.ts
++++ b/apps/server/src/utils/canvasImport/browserConnection.ts
+@@ -49,5 +49,7 @@ async function publishedSocket(directory: string) {
+ }
+
+-function browserDirectories() {
++function browserDirectories(): string[] {
++  // MoMo 为 Flow 设置了独立的主目录，用户浏览器的资料目录由桌面端告知。
++  if (process.env.MOMO_FLOW_BROWSERS) return JSON.parse(process.env.MOMO_FLOW_BROWSERS);
+   if (process.platform === "win32") {
+     const local = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
 diff --git a/apps/server/src/utils/mcp/tools.ts b/apps/server/src/utils/mcp/tools.ts
 index 64fb40d..14bd60b 100644
 --- a/apps/server/src/utils/mcp/tools.ts
@@ -1910,6 +1923,31 @@ index bd257ba..e15a015 100644
 +    <p class="platformNotice">第三方平台名称和图标仅用于标识画布来源，不代表 MoMo Flow 与相关平台存在合作或授权关系。</p>
    </div>
  </template>
+diff --git a/apps/web/src/pages/home/pages/projects/canvasImport/useCanvasImport.ts b/apps/web/src/pages/home/pages/projects/canvasImport/useCanvasImport.ts
+index ca8d6c8..0b30baa 100644
+--- a/apps/web/src/pages/home/pages/projects/canvasImport/useCanvasImport.ts
++++ b/apps/web/src/pages/home/pages/projects/canvasImport/useCanvasImport.ts
+@@ -5,4 +5,5 @@ import { ElMessage } from "element-plus";
+ import http from "@/lib/http";
+ import useWorkspaceFiles from "@/lib/workspaceFiles";
++import { translate } from "@toonflow/i18n/vue";
+
+ export type DetectionMessage = {
+@@ -89,5 +90,5 @@ export default function useCanvasImport() {
+   function openBrowser(platform: ImportPlatform, preferExisting: boolean) {
+     return run(async signal => {
+-      const result = await http<{ sessionId: string }>({
++      const result = await http<{ sessionId: string; existing: boolean }>({
+         method: "POST", url: "/api/canvasImport/open", data: { platform, preferExisting }, signal, timeout: 75000,
+       });
+@@ -98,4 +99,7 @@ export default function useCanvasImport() {
+         text: "打开画布后，点「检测画布」。如果有遗漏，告诉我哪里不对，我会调整检测脚本，再读取一次。\n\n你可以说「补上图片和视频之间的连线」，也可以问「画布里有哪些提示词？」",
+       }];
++      if (preferExisting && !result.existing) messages.value.unshift({
++        role: "error", text: translate("没有连接到你的浏览器，正在使用 MoMo Flow 单独保存的登录状态，可能需要重新登录。"),
++      });
+     });
+   }
 diff --git a/apps/web/src/pages/home/pages/projects/projectCard.vue b/apps/web/src/pages/home/pages/projects/projectCard.vue
 index 9001da7..7350962 100644
 --- a/apps/web/src/pages/home/pages/projects/projectCard.vue
@@ -1922,57 +1960,75 @@ index 9001da7..7350962 100644
      const files = useWorkspaceFiles(directory);
      await saveFile(() => files.exportZip(cardLifetime.signal), `${name}.zip`);
 diff --git a/apps/web/src/pages/home/pages/projects/projectImport.vue b/apps/web/src/pages/home/pages/projects/projectImport.vue
-index 745af67..b8ac5b2 100644
+index 745af67..b52e55d 100644
 --- a/apps/web/src/pages/home/pages/projects/projectImport.vue
 +++ b/apps/web/src/pages/home/pages/projects/projectImport.vue
-@@ -63,14 +63,5 @@
-       <div class="importActions">
+@@ -64,10 +64,10 @@
          <el-button v-if="sessionId && !progress" text :icon="IconArrowLeft" :disabled="busy" @click="back">{{ confirming ? "返回检测" : canvas ? "返回浏览" : "选择来源" }}</el-button>
--        <div v-if="!sessionId && !unavailable" class="browserChoice">
+         <div v-if="!sessionId && !unavailable" class="browserChoice">
 -          <el-checkbox v-model="preferExisting" :disabled="busy">使用浏览器里的登录状态</el-checkbox>
--          <el-popover trigger="click" placement="top-start" :width="290" title="需要重新登录吗？">
--            <template #reference>
--              <el-button text circle :icon="IconInfoCircle" aria-label="了解登录方式" />
--            </template>
++          <el-checkbox v-model="preferExisting" :disabled="busy" @change="confirmExisting">使用浏览器里的登录状态</el-checkbox>
+           <el-popover trigger="click" placement="top-start" :width="290" title="需要重新登录吗？">
+             <template #reference>
+               <el-button text circle :icon="IconInfoCircle" aria-label="了解登录方式" />
+             </template>
 -            已在 Chrome 或 Edge 登录并允许连接时，通常无需再扫码。取消勾选或无法连接时，使用 Toonflow 单独保存的登录状态。
--          </el-popover>
--        </div>
--        <p v-else-if="sessionId && !canvas" class="actionHint">
-+        <p v-if="sessionId && !canvas" class="actionHint">
-           <icon-info-circle :size="17" aria-hidden="true" />
-           <span>{{ selected === "other" ? "搜索平台名称，进入官网并打开画布，再点击「检测画布」。" : "打开画布后，点击「检测画布」。" }}</span>
-@@ -118,5 +109,4 @@ const emit = defineEmits<{ open: [project: Project] }>();
++            已在 Chrome 或 Edge 登录并允许连接时，通常无需再扫码。未勾选或无法连接时，使用 MoMo Flow 单独保存的登录状态。
+           </el-popover>
+         </div>
+@@ -97,8 +97,9 @@
+ <script setup lang="ts">
+ import { computed, h, ref, watch } from "vue";
+-import { ElNotification } from "element-plus";
++import { ElMessageBox, ElNotification } from "element-plus";
+ import { IconArrowLeft, IconArrowRight, IconCheck, IconFileImport, IconFolder, IconInfoCircle } from "@tabler/icons-vue";
+ import type { ImportPlatform } from "@toonflow/contracts/canvasImport";
+ import browserPanel from "@toonflow/tool-browser/panel";
++import { translate } from "@toonflow/i18n/vue";
+ import { browserOnly, disabledReason } from "@toonflow2/webHook/features";
+ import { actualPlatform } from "@/lib/platform";
+@@ -118,5 +119,5 @@ const emit = defineEmits<{ open: [project: Project] }>();
  const visible = ref(false);
  const selected = ref<ImportPlatform>();
 -const preferExisting = ref(true);
++const preferExisting = ref(false);
  const platform = computed(() => platforms.find(item => item.id === selected.value));
  const destination = ref("");
-@@ -201,5 +191,6 @@ async function submit() {
-     if (sessionId.value) release();
-     connection.value = "connecting";
--    return openBrowser(selected.value, preferExisting.value);
-+    // MoMo Flow 的数据目录与用户浏览器隔离，始终使用自己保存的登录状态。
-+    return openBrowser(selected.value, false);
-   }
-   if (!confirming.value) {
-@@ -394,11 +385,4 @@ async function submit() {
-       flex-wrap: wrap;
-       justify-content: space-between;
--      .browserChoice {
--        display: inline-flex;
--        align-items: center;
--        .el-checkbox { margin: 0; }
--        .el-checkbox__label { color: var(--el-text-color-regular); font-size: 13px; }
--        .el-button { color: var(--el-text-color-secondary); font-size: 16px; }
--      }
-       .el-button {
-         margin: 0;
-@@ -431,5 +415,4 @@ async function submit() {
-   @media (max-width: 560px) {
-     .el-dialog__footer .importActions {
--      .browserChoice { flex-basis: 100%; }
-       .el-button.primaryAction { padding-inline: 12px; }
-     }
+@@ -152,5 +153,5 @@ const canSubmit = computed(() => !props.disabled && !unavailable.value && !busy.
+   && !!selected.value && (!sessionId.value || !!canvas.value || connection.value !== "connecting"));
+ const actionLabel = computed(() => {
+-  if (!sessionId.value) return busy.value ? "正在打开" : "打开平台";
++  if (!sessionId.value) return !busy.value ? "打开平台" : preferExisting.value ? translate("等待浏览器授权") : "正在打开";
+   if (!canvas.value) {
+     if (connection.value === "error" || connection.value === "ended") return "重新打开";
+@@ -165,4 +166,5 @@ function reset() {
+   release();
+   selected.value = undefined;
++  preferExisting.value = false;
+   destination.value = "";
+   connection.value = "connecting";
+@@ -195,4 +197,21 @@ async function chooseFolder() {
+ }
+
++// 连接后的权限覆盖整个浏览器，每次勾选都先说明风险。
++async function confirmExisting() {
++  if (!preferExisting.value) return;
++  try {
++    await ElMessageBox.confirm(h("div", { style: { display: "grid", gap: "10px", overflowWrap: "anywhere" } }, [
++      h("p", { style: { color: "var(--el-color-danger)", fontWeight: "600" } },
++        translate("连接后，MoMo Flow 可以完全控制这个浏览器，包括访问保存的数据、Cookie 和所有已登录账号，不限于要导入的平台。Chrome 提示此功能只应由 Web 开发者开启。")),
++      h("p", translate("导入只在新开的标签页中进行，不读取 Cookie 和密码，结束后会关闭该标签页并断开连接。")),
++      h("p", translate("首次使用时，在 Chrome 地址栏打开 chrome://inspect/#remote-debugging（Edge 为 edge://inspect/#remote-debugging），勾选「Allow remote debugging for this browser instance」。")),
++      h("p", translate("重启浏览器后这个开关仍然开启，期间本机其他程序也能请求连接。请只在自己发起导入时点「允许」，用完后取消勾选。")),
++    ]), translate("使用浏览器里的登录状态"), {
++      type: "warning", confirmButtonText: translate("我已了解风险，继续"), cancelButtonText: translate("取消"),
++      closeOnClickModal: false, autofocus: false,
++    });
++  } catch { preferExisting.value = false; }
++}
++
+ async function submit() {
+   if (!visible.value || !canSubmit.value || !selected.value) return;
 diff --git a/apps/web/src/pages/workspace/components/canvasToolButtons.vue b/apps/web/src/pages/workspace/components/canvasToolButtons.vue
 index 5a9bdca..bbd1bdd 100644
 --- a/apps/web/src/pages/workspace/components/canvasToolButtons.vue
@@ -2280,11 +2336,25 @@ index b871e66..5040774 100644
 +export const customLogo = computed(() => Boolean(brandLogo.value));
 
  export function applySite(value: SiteInfo) {
+diff --git a/packages/i18n/src/build.ts b/packages/i18n/src/build.ts
+index f5c5dcf..c42923a 100644
+--- a/packages/i18n/src/build.ts
++++ b/packages/i18n/src/build.ts
+@@ -20,6 +20,8 @@ export function buildCatalogs() {
+   const keys = [...allKeys].sort();
+   const values: Partial<Record<Locale, (string | null)[]>> = {};
++  // MoMo 新增的文案只提供英文和繁体中文，其他语言显示英文。
++  const fallback = catalogs.get("en")!;
+   for (const [locale, catalog] of catalogs) {
+-    values[locale] = keys.map(key => Object.hasOwn(catalog, key) ? catalog[key] : null);
++    values[locale] = keys.map(key => Object.hasOwn(catalog, key) ? catalog[key] : fallback[key] ?? null);
+   }
+   return { keys, values };
 diff --git a/packages/i18n/src/locales/en.json b/packages/i18n/src/locales/en.json
-index b06b04d..e9ec4e7 100644
+index b06b04d..1cf9490 100644
 --- a/packages/i18n/src/locales/en.json
 +++ b/packages/i18n/src/locales/en.json
-@@ -1,3 +1,26 @@
+@@ -1,3 +1,32 @@
  {
 +  "跟随 MoMo": "Follow MoMo",
 +  "同步浅色和深色模式": "Sync light and dark mode",
@@ -2309,13 +2379,19 @@ index b06b04d..e9ec4e7 100644
 +  "已检查供应商更新": "Checked for provider updates",
 +  "检查供应商更新": "Check for provider updates",
 +  "第三方模型使用对应平台的凭据，由该平台独立计费。": "Third-party models use your provider credentials and are billed by that provider.",
++  "已在 Chrome 或 Edge 登录并允许连接时，通常无需再扫码。未勾选或无法连接时，使用 MoMo Flow 单独保存的登录状态。": "If you are signed in to Chrome or Edge and allow the connection, you can usually skip scanning a code. Otherwise, MoMo Flow uses its own saved session.",
++  "连接后，MoMo Flow 可以完全控制这个浏览器，包括访问保存的数据、Cookie 和所有已登录账号，不限于要导入的平台。Chrome 提示此功能只应由 Web 开发者开启。": "Once connected, MoMo Flow can fully control this browser, including its saved data, cookies and every signed-in account, not only the platform you import from. Chrome warns that only web developers should turn this feature on.",
++  "导入只在新开的标签页中进行，不读取 Cookie 和密码，结束后会关闭该标签页并断开连接。": "The import works in a new tab and does not read cookies or passwords. It closes that tab and disconnects when it ends.",
++  "首次使用时，在 Chrome 地址栏打开 chrome://inspect/#remote-debugging（Edge 为 edge://inspect/#remote-debugging），勾选「Allow remote debugging for this browser instance」。": "The first time, enter chrome://inspect/#remote-debugging in the Chrome address bar (edge://inspect/#remote-debugging in Edge) and select “Allow remote debugging for this browser instance”.",
++  "重启浏览器后这个开关仍然开启，期间本机其他程序也能请求连接。请只在自己发起导入时点「允许」，用完后取消勾选。": "The setting stays on after the browser restarts, and other programs on this computer can then also request a connection. Click Allow only for an import that you started, and clear the checkbox when you finish.",
++  "没有连接到你的浏览器，正在使用 MoMo Flow 单独保存的登录状态，可能需要重新登录。": "Could not connect to your browser. MoMo Flow is using its own saved session, so you may need to sign in again.",
    "\n…响应已截断": "\n…response truncated",
    "\n[结果过长，已截断；请读取工作区产物]": "\n[Result too long and truncated; read the output files in the workspace]",
 diff --git a/packages/i18n/src/locales/zhTw.json b/packages/i18n/src/locales/zhTw.json
-index 2c351af..6d827c2 100644
+index 2c351af..adf85d9 100644
 --- a/packages/i18n/src/locales/zhTw.json
 +++ b/packages/i18n/src/locales/zhTw.json
-@@ -1,3 +1,26 @@
+@@ -1,3 +1,32 @@
  {
 +  "跟随 MoMo": "跟隨 MoMo",
 +  "同步浅色和深色模式": "同步淺色和深色模式",
@@ -2340,6 +2416,12 @@ index 2c351af..6d827c2 100644
 +  "已检查供应商更新": "已檢查供應商更新",
 +  "检查供应商更新": "檢查供應商更新",
 +  "第三方模型使用对应平台的凭据，由该平台独立计费。": "第三方模型使用對應平台的憑證，由該平台獨立計費。",
++  "已在 Chrome 或 Edge 登录并允许连接时，通常无需再扫码。未勾选或无法连接时，使用 MoMo Flow 单独保存的登录状态。": "已在 Chrome 或 Edge 登入並允許連線時，通常無須再掃描條碼。未勾選或無法連線時，使用 MoMo Flow 單獨儲存的登入狀態。",
++  "连接后，MoMo Flow 可以完全控制这个浏览器，包括访问保存的数据、Cookie 和所有已登录账号，不限于要导入的平台。Chrome 提示此功能只应由 Web 开发者开启。": "連線後，MoMo Flow 可以完全控制這個瀏覽器，包括存取儲存的資料、Cookie 和所有已登入帳號，不限於要匯入的平台。Chrome 提示此功能只應由 Web 開發人員開啟。",
++  "导入只在新开的标签页中进行，不读取 Cookie 和密码，结束后会关闭该标签页并断开连接。": "匯入只在新開的分頁中進行，不讀取 Cookie 和密碼，結束後會關閉該分頁並中斷連線。",
++  "首次使用时，在 Chrome 地址栏打开 chrome://inspect/#remote-debugging（Edge 为 edge://inspect/#remote-debugging），勾选「Allow remote debugging for this browser instance」。": "首次使用時，在 Chrome 網址列開啟 chrome://inspect/#remote-debugging（Edge 為 edge://inspect/#remote-debugging），勾選「Allow remote debugging for this browser instance」。",
++  "重启浏览器后这个开关仍然开启，期间本机其他程序也能请求连接。请只在自己发起导入时点「允许」，用完后取消勾选。": "重新啟動瀏覽器後這個開關仍然開啟，期間本機其他程式也能請求連線。請只在自己發起匯入時點「允許」，用完後取消勾選。",
++  "没有连接到你的浏览器，正在使用 MoMo Flow 单独保存的登录状态，可能需要重新登录。": "沒有連線到你的瀏覽器，正在使用 MoMo Flow 單獨儲存的登入狀態，可能需要重新登入。",
    "\n…响应已截断": "\n…反應已截斷",
    "\n[结果过长，已截断；请读取工作区产物]": "\n[結果過長，已截斷；請讀取工作區產物]",
 diff --git a/packages/nodeScaffold/src/nodeAi.ts b/packages/nodeScaffold/src/nodeAi.ts
@@ -2512,3 +2594,15 @@ index dc2cd6b..74cc4b5 100644
 +            <div class="wide"><dt>任务 ID</dt><dd class="code">{{ log.taskId }}</dd></div>
              <div v-if="log.providerTaskId" class="wide"><dt>供应商任务</dt><dd class="code">{{ log.providerTaskId }}</dd></div>
            </dl>
+diff --git a/packages/tools/browser/src/externalBrowser.ts b/packages/tools/browser/src/externalBrowser.ts
+index 5b1bf6a..051e50f 100644
+--- a/packages/tools/browser/src/externalBrowser.ts
++++ b/packages/tools/browser/src/externalBrowser.ts
+@@ -18,5 +18,6 @@ export async function connectImportPage(endpoint: string, signal: AbortSignal) {
+   const opened = Promise.withResolvers<void>();
+   const interrupted = Promise.withResolvers<never>();
+-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
++  // 用户需要切换到浏览器窗口，阅读提示后再点「允许」。
++  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+   const cancel = () => interrupted.reject(new Error("连接本机浏览器失败，请确认浏览器授权"));
+   deadline.addEventListener("abort", cancel, { once: true });

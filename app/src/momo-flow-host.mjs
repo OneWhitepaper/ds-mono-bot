@@ -23,6 +23,13 @@ export function programFolders(parent = process.env) {
   return Object.fromEntries(['ProgramFiles', 'ProgramFiles(x86)'].filter(key => parent[key]).map(key => [key, parent[key]]))
 }
 
+// Flow has its own home folder. Canvas import needs these to connect to the user's Chrome or Edge on request.
+export async function browserFolders(options) {
+  const { userDataRoots } = await import('./browser-sources.mjs')
+  const { chrome, edge } = await userDataRoots(options)
+  return [...chrome, ...edge]
+}
+
 async function launchService(root, runtime, signal, invokeDesktop) {
   const env = await prepareProcessHome(join(root, 'home'))
   const port = await hostPort(join(root, 'port.json'))
@@ -54,6 +61,7 @@ async function launchService(root, runtime, signal, invokeDesktop) {
       MOMO_FLOW_PARENT_PID: String(process.pid),
       MOMO_FLOW_SESSION: credential,
       MOMO_FLOW_DESKTOP_ORIGIN: desktop.origin,
+      MOMO_FLOW_BROWSERS: JSON.stringify(await browserFolders()),
     },
   })
   const ended = new AbortController()

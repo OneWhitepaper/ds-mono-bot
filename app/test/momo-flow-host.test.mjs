@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { createFlowHost, programFolders } from '../src/momo-flow-host.mjs'
+import { browserFolders, createFlowHost, programFolders } from '../src/momo-flow-host.mjs'
 import { createToonflowDesktop } from '../src/toonflow-desktop.mjs'
 
 const rect = { x: 51, y: 40, width: 1000, height: 800 }
@@ -97,6 +97,16 @@ test('Flow receives the program folders that locate a system browser, not the us
   assert.deepEqual(programFolders({ ...folders, LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local', API_KEY: 'test' }), folders)
   assert.deepEqual(programFolders({}), {})
   if (process.platform === 'win32') assert.ok(programFolders().ProgramFiles)
+})
+
+test('Flow receives the Chrome and Edge data folders for an import that uses the browser sign-in', async () => {
+  const folders = (platformOverride, homeOverride, envOverride = {}) => browserFolders({ platformOverride, homeOverride, envOverride })
+  assert.deepEqual(await folders('win32', 'C:\\Users\\demo', { LOCALAPPDATA: 'D:\\Local' }),
+    ['D:\\Local\\Google\\Chrome\\User Data', 'D:\\Local\\Microsoft\\Edge\\User Data'])
+  assert.deepEqual(await folders('darwin', '/Users/demo'),
+    ['/Users/demo/Library/Application Support/Google/Chrome', '/Users/demo/Library/Application Support/Microsoft Edge'])
+  assert.deepEqual(await folders('linux', '/home/demo'),
+    ['/home/demo/.config/google-chrome', '/home/demo/.config/microsoft-edge'])
 })
 
 test('Flow scopes the guest to its own partition and scales its placement without restarting on tab changes', async t => {

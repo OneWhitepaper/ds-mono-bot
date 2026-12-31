@@ -78579,8 +78579,8 @@ function assembleTeamActions({
     openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: (sessionId) => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {
     }),
-    // A source of the host's extension tabs for the `+` menus; absent where the host has none.
-    sideApps: host.sideApps,
+    // Desktop uses its own registry; keep a stable empty Harness source there.
+    sideApps: host.sideApps ?? createSource([]),
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),
     referenceChat: (sessionId, arg) => host.referenceChat?.(sessionId, arg),
     speech: () => host.speech?.(),

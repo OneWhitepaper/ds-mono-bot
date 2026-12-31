@@ -446,6 +446,11 @@ async function createDesktopHarness({ callHandler, storageData = {}, dshUpdates 
 
 async function instantiateDesktopFace() {
   const { team } = await createDesktopHarness()
+  const tabs = team.actions.sideApps
+  assert.deepEqual([...tabs.getSnapshot()], [])
+  assert.equal(tabs.getSnapshot(), tabs.getSnapshot(), 'the empty Harness snapshot stays stable')
+  const unsubscribe = tabs.subscribe(() => {})
+  unsubscribe()
   return {
     actions: new Set(Object.keys(team.actions).filter(key => team.actions[key] !== undefined)),
     hooks: new Set(Object.keys(team.hooks).filter(key => team.hooks[key] !== undefined)),

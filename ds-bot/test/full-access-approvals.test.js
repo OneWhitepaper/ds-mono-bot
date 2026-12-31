@@ -1957,6 +1957,14 @@ test('IM cannot approve or reject directLocal (plugin_manager, browser, script-s
     emitEvent('b-full', 'user/message', { source: { kind: 'user', rpcId: prompts.at(-1)?.requestId }, content: [{ type: 'text', text: 'from im' }] })
     await delay(25)
 
+    // IM replies are queued after the handler returns. Check a new delivery,
+    // never the original notice or a previous refusal with the same wording.
+    const waitForDelivery = async previous => {
+      const end = Date.now() + 2_000
+      while (sent.length <= previous && Date.now() < end) await delay(5)
+      assert.ok(sent.length > previous, `${platform}: no new IM delivery`)
+    }
+
     const cases = [
       {
         label: 'directLocal plugin_manager',
@@ -1980,7 +1988,7 @@ test('IM cannot approve or reject directLocal (plugin_manager, browser, script-s
       prompts.length = 0
       let outcome
       const pending = rt.requestActionApproval(c.req, c.ev).then((value) => { outcome = value })
-      await delay(30)
+      await waitForDelivery(0)
 
       assert.equal(rt.approvalsView().length, 1, `${platform} ${c.label}: approval must be open`)
       const approvalId = rt.approvalsView()[0].id
@@ -1991,14 +1999,16 @@ test('IM cannot approve or reject directLocal (plugin_manager, browser, script-s
       assert.match(sent[0].text, /needs your approval — please review it on your computer or phone\./)
 
       // 1. Numeric replies ("1" / "2") are hard-rejected and never queued as user prompts.
+      const beforeAllow = sent.length
       await dm('u1', '1')
-      await delay(25)
+      await waitForDelivery(beforeAllow)
       assert.equal(outcome, undefined, `${platform} ${c.label}: numeric "1" must not approve`)
       assert.match(sent.at(-1).text, /This approval must be completed on your computer or phone\./)
       assert.equal(prompts.length, 0, `${platform} ${c.label}: refused "1" must not queue as prompt`)
 
+      const beforeReject = sent.length
       await dm('u1', '2')
-      await delay(25)
+      await waitForDelivery(beforeReject)
       assert.equal(outcome, undefined, `${platform} ${c.label}: numeric "2" must not reject`)
       assert.match(sent.at(-1).text, /This approval must be completed on your computer or phone\./)
 
@@ -2010,13 +2020,14 @@ test('IM cannot approve or reject directLocal (plugin_manager, browser, script-s
         ['u1', `p:${approvalId}:reject`],
         ['u2', `a:${approvalId}:allow`],
       ]) {
+        const beforeCallback = sent.length
         await fakeAdapter.handlers.onAction({
           chat: { key: `dm-${senderId}`, kind: 'direct', title: senderId },
           sender: { id: senderId, name: senderId },
           data: payload,
           messageId: 1,
         })
-        await delay(25)
+        await waitForDelivery(beforeCallback)
         assert.equal(outcome, undefined, `${platform} ${c.label}: callback ${payload} must not settle`)
         assert.match(sent.at(-1).text, /This approval must be completed on your computer or phone\./)
       }

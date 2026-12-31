@@ -101,12 +101,12 @@ test('Flow receives the program folders that locate a system browser, not the us
 
 test('Flow receives the Chrome and Edge data folders for an import that uses the browser sign-in', async () => {
   const folders = (platformOverride, homeOverride, envOverride = {}) => browserFolders({ platformOverride, homeOverride, envOverride })
-  assert.deepEqual(await folders('win32', 'C:\\Users\\demo', { LOCALAPPDATA: 'D:\\Local' }),
+  assert.deepEqual(await folders('win32', 'C:\\demo', { LOCALAPPDATA: 'D:\\Local' }),
     ['D:\\Local\\Google\\Chrome\\User Data', 'D:\\Local\\Microsoft\\Edge\\User Data'])
-  assert.deepEqual(await folders('darwin', '/Users/demo'),
-    ['/Users/demo/Library/Application Support/Google/Chrome', '/Users/demo/Library/Application Support/Microsoft Edge'])
-  assert.deepEqual(await folders('linux', '/home/demo'),
-    ['/home/demo/.config/google-chrome', '/home/demo/.config/microsoft-edge'])
+  assert.deepEqual(await folders('darwin', '/demo'),
+    ['/demo/Library/Application Support/Google/Chrome', '/demo/Library/Application Support/Microsoft Edge'])
+  assert.deepEqual(await folders('linux', '/demo'),
+    ['/demo/.config/google-chrome', '/demo/.config/microsoft-edge'])
 })
 
 test('Flow scopes the guest to its own partition and scales its placement without restarting on tab changes', async t => {

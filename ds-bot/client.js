@@ -78579,6 +78579,8 @@ function assembleTeamActions({
     openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: (sessionId) => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {
     }),
+    // A source of the host's extension tabs for the `+` menus; absent where the host has none.
+    sideApps: host.sideApps,
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),
     referenceChat: (sessionId, arg) => host.referenceChat?.(sessionId, arg),
     speech: () => host.speech?.(),
@@ -161113,6 +161115,45 @@ function runStatsOf(values2) {
   return shown;
 }
 
+// src/client/side-app-launcher.js
+var EMPTY5 = [];
+var BUILTIN_MENU_KINDS = /* @__PURE__ */ new Set(["files", "terminal", "guide"]);
+var emptySideApps = createSource(EMPTY5);
+function createSideAppLauncher(ctx, openTab) {
+  const source = createSource(EMPTY5);
+  ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
+    scope.effect(() => {
+      const tabs = scope.get("sidebarRightTabs");
+      const canOpen = () => typeof readServiceMember(scope, "sidebarRight", "openTab") === "function";
+      if (typeof tabs?.guide !== "function" || typeof tabs.get !== "function" || typeof tabs.subscribe !== "function" || !canOpen()) return;
+      let live2 = true;
+      const refresh = () => {
+        const items = [];
+        for (const entry of tabs.guide()) {
+          if (BUILTIN_MENU_KINDS.has(entry.kind)) continue;
+          const provider = tabs.get(entry.kind);
+          if (!provider || provider.id !== entry.providerId || (provider.priority ?? "extension") !== "extension") continue;
+          items.push({
+            ...entry,
+            open: () => {
+              if (live2 && tabs.get(entry.kind) === provider && canOpen()) openTab(entry.kind);
+            }
+          });
+        }
+        source.set(items.length > 0 ? items : EMPTY5);
+      };
+      const unsubscribe = tabs.subscribe(refresh);
+      refresh();
+      return () => {
+        live2 = false;
+        unsubscribe();
+        source.set(EMPTY5);
+      };
+    }, "ds-bot: Harness Side Apps");
+  });
+  return source;
+}
+
 // src/client/browser-menu.js
 var import_react192 = require("react");
 init_i18n();
@@ -161232,6 +161273,15 @@ function menuItemFor(key, actions, subject) {
     default:
       return { sep: true };
   }
+}
+function useHarnessSideAppItems(actions, enabled) {
+  const source = enabled && actions?.sideApps || emptySideApps;
+  return (0, import_react192.useSyncExternalStore)(source.subscribe, source.getSnapshot).map((entry) => ({
+    key: `harness-side-app:${JSON.stringify([entry.providerId, entry.id])}`,
+    icon: entry.icon ?? PuzzleIcon2,
+    label: entry.title(),
+    onPick: entry.open
+  }));
 }
 function sideAppMenuItems(subject, actions, onView, extraItems = [], options3 = void 0) {
   const seen = /* @__PURE__ */ new Set();
@@ -161726,6 +161776,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
   useEscape(cancelRename, editing);
   const [error, setError] = (0, import_react194.useState)("");
   const bot = owner;
+  const harnessItems = useHarnessSideAppItems(actions, Boolean(bot || room2));
   const tabs = [
     "details",
     ...hasWorkersTab ? ["workers"] : [],
@@ -161792,7 +161843,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
     canFiles: actions.canOpenFiles?.() === true,
     canStart: actions.canOpenRightStart?.() === true
   }).map((key) => menuItemFor(key, actions, sessionId));
-  const pluginMore = bot !== void 0 || room2 !== void 0 ? sideAppMenuItems(sessionId, actions, (id) => onSelectSideApp ? onSelectSideApp(id) : actions.setPanelView?.(id), extraMenuItems) : [];
+  const pluginMore = bot !== void 0 || room2 !== void 0 ? sideAppMenuItems(sessionId, actions, (id) => onSelectSideApp ? onSelectSideApp(id) : actions.setPanelView?.(id), [...harnessItems, ...Array.isArray(extraMenuItems) ? extraMenuItems : []]) : [];
   const more = pluginMore.length > 0 ? baseMore.length > 0 ? [...baseMore, { sep: true }, ...pluginMore] : pluginMore : baseMore;
   const top = (0, import_react194.createElement)(
     "div",
@@ -164460,7 +164511,8 @@ function PanelStrip({ bot, roomSubject, subject, workers = [], worker = null, br
     canFiles: actions.canOpenFiles?.() === true,
     canStart: actions.canOpenRightStart?.() === true
   }).map((key) => menuItemFor(key, actions, key === "browser" || key === "new-tab" ? browserId : subject));
-  const extraItems = sideAppMenuItems(subject, actions, onView, workspace?.menuItems, { hasSubjectDetails });
+  const harnessItems = useHarnessSideAppItems(actions, Boolean(bot || roomSubject));
+  const extraItems = sideAppMenuItems(subject, actions, onView, [...harnessItems, ...Array.isArray(workspace?.menuItems) ? workspace.menuItems : []], { hasSubjectDetails });
   const items = extraItems.length > 0 ? baseItems.length > 0 ? [...baseItems, { sep: true }, ...extraItems] : extraItems : baseItems;
   return (0, import_react200.createElement)(
     "div",
@@ -170095,6 +170147,15 @@ ${rules.join("\n")}` : rules.join("\n");
         }
       },
       canOpenRightStart: () => typeof readServiceMember(ctx, "sidebarRight", "openTab") === "function" && ctx.get("sidebarRightTabs")?.get("guide") !== void 0,
+      // Harness right-sidebar extensions with a guide entry, listed in the Bot and group `+` menus.
+      sideApps: createSideAppLauncher(ctx, (kind) => {
+        actions.closePanel();
+        try {
+          callServiceMethod(ctx, "sidebarRight", "openTab", kind);
+        } catch (error) {
+          actions.reportError(error, "right-sidebar");
+        }
+      }),
       openRightStart: (a) => {
         a.closePanel();
         try {

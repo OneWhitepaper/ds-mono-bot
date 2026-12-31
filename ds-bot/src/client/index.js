@@ -130,6 +130,7 @@ import { TextSelectionAction, ANNOTATION_CSS } from './text-annotation.js'
 import { installAgentForks } from './agent-fork.js'
 import { watchBotCompletions } from './bot-completions.js'
 import { callServiceMethod, createSessionStatusSource, hasContextProperty, readServiceMember, resolveServiceInjectKeys } from './host-service.js'
+import { createSideAppLauncher } from './side-app-launcher.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'uiSession', 'slots', 'theme', 'layout']
 
@@ -903,6 +904,15 @@ export function apply(ctx) {
         }
       },
       canOpenRightStart: () => typeof readServiceMember(ctx, 'sidebarRight', 'openTab') === 'function' && ctx.get('sidebarRightTabs')?.get('guide') !== undefined,
+      // Harness right-sidebar extensions with a guide entry, listed in the Bot and group `+` menus.
+      sideApps: createSideAppLauncher(ctx, (kind) => {
+        actions.closePanel()
+        try {
+          callServiceMethod(ctx, 'sidebarRight', 'openTab', kind)
+        } catch (error) {
+          actions.reportError(error, 'right-sidebar')
+        }
+      }),
       openRightStart: (a) => {
         a.closePanel()
         try {

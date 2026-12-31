@@ -2019,6 +2019,8 @@ export function assembleTeamActions({
     canOpenRightStart: () => Boolean(host.canOpenRightStart?.()),
     openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: sessionId => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {}),
+    // A source of the host's extension tabs for the `+` menus; absent where the host has none.
+    sideApps: host.sideApps,
 
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),
     referenceChat: (sessionId, arg) => host.referenceChat?.(sessionId, arg),

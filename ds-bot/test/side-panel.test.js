@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { createSideAppLauncher } from '../src/client/side-app-launcher.js'
 import { drawerMenuKeys, stripMenuKeys } from '../src/client/side-model.js'
 
 // The `···` popover, bundled once and rendered with a minimal React stand-in;
@@ -96,6 +97,62 @@ test('the details `···` hides when it would be empty', () => {
     ['terminal', 'files'])
   assert.deepEqual(drawerMenuKeys({ bot: false, room: true, canBrowse: false, canTerminal: false, canFiles: false }), [])
   assert.deepEqual(drawerMenuKeys({ bot: false, room: false, canBrowse: false, canTerminal: true, canFiles: true }), [])
+})
+
+test('Harness Side Apps follow the live registry and stale menu entries cannot open tabs', () => {
+  const opened = []
+  const active = new Map()
+  const listeners = new Set()
+  const tabs = {
+    guide: () => [...active.values()].flatMap(({ guide, id, kind }) => guide.map(entry => ({ ...entry, providerId: id, kind }))),
+    get: kind => active.get(kind),
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+  const services = { sidebarRight: { openTab() {} }, sidebarRightTabs: tabs }
+  let dispose
+  const ctx = {
+    inject(deps, install) {
+      assert.deepEqual(deps, ['sidebarRight', 'sidebarRightTabs'])
+      install({ get: name => services[name], effect: run => { dispose = run() } })
+    },
+  }
+  const sideApps = createSideAppLauncher(ctx, kind => opened.push(kind))
+  const assertLabels = (expected) => assert.deepEqual(sideApps.getSnapshot().map(entry => entry.title()), expected)
+  const update = () => { for (const listener of listeners) listener() }
+  const define = (kind, label, priority, guide = true) => ({
+    id: `fixture/${kind}`, kind, priority, guide: guide ? [{ id: 'menu', title: () => label }] : [],
+  })
+  assertLabels([])
+  const fixture = define('fixture', 'My Side App')
+  active.set('fixture', fixture)
+  active.set('files', define('files', 'An alternate file pane'))
+  active.set('viewer', define('viewer', 'A builtin viewer', 'builtin'))
+  active.set('hidden', define('hidden', 'A tool without a guide', undefined, false))
+  update()
+  assertLabels(['My Side App'])
+  const [original] = sideApps.getSnapshot()
+  original.open()
+  assert.deepEqual(opened, ['fixture'])
+
+  active.delete('fixture')
+  update()
+  assertLabels([])
+  original.open()
+  active.set('fixture', define('fixture', 'Reloaded Side App', 'extension'))
+  update()
+  assertLabels(['Reloaded Side App'])
+  original.open()
+  assert.deepEqual(opened, ['fixture'])
+
+  const [reloaded] = sideApps.getSnapshot()
+  dispose()
+  assertLabels([])
+  assert.equal(listeners.size, 0)
+  reloaded.open()
+  assert.deepEqual(opened, ['fixture'])
 })
 
 test('the `+` button opens the menu with an item per entry and accepts an optional custom icon', () => {

@@ -576,6 +576,33 @@ test('a waiting handoff and app access card are at the call that asked, not at a
   assert.deepEqual([...new Set(noted.map(([, ids]) => ids.join()))], ['hold-1', 'ask'])
 })
 
+test('job_output opens without output while waiting and shows it once the result arrives', t => {
+  const h = createHarness()
+  const { registerBuiltinToolViews, createSlotRegistry, ToolCallCard } = h.exports
+  const registry = createSlotRegistry()
+  t.after(registerBuiltinToolViews(registry))
+  const card = h.mount(ToolCallCard)
+  t.after(() => card.unmount())
+  const render = (phase, content) => card.render({
+    registry, sessionId: 'parent-1',
+    block: h.makeBlock('job_output', { job_id: 'job-1', wait: true }, { phase, content }),
+  })
+  const header = tree => h.all(tree, node => node.props?.className === 'dsb-tool-head')[0]
+  for (const phase of ['preparing', 'start']) {
+    const tree = render(phase)
+    assert.match(h.textOf(tree), /Job output/)
+    // Nothing has been read yet: opening the card draws no output section instead of failing.
+    header(tree).props.onClick()
+    const opened = card.render()
+    assert.match(h.textOf(opened), /Job output/)
+    assert.equal(h.all(opened, node => node.props?.ansi === true).length, 0)
+    header(opened).props.onClick()
+  }
+  const result = render('result', [{ type: 'text', text: 'Build complete\n[status: completed]' }])
+  header(result).props.onClick()
+  assert.match(h.textOf(card.render()), /Build complete/)
+})
+
 test('Subagent card opens child session in viewer, and background job card streams live output with two-press Stop', async () => {
   const h = createHarness()
   const {

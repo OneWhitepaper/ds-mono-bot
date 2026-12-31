@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { join, posix, resolve } from 'node:path'
-import { FileMatcher, getNodeModuleFileMatcher } from 'app-builder-lib/out/fileMatcher.js'
+import { fileURLToPath } from 'node:url'
+import { FileMatcher, getMainFileMatchers, getNodeModuleFileMatcher } from 'app-builder-lib/out/fileMatcher.js'
+import { getConfig } from 'app-builder-lib/out/util/config/config.js'
 import { WinPackager } from 'electron-builder'
 import { parse } from 'yaml'
 
@@ -186,6 +188,36 @@ test('on Windows the Cua Driver SDK and its runtime ship as plain files beside t
   for (const scope of ['@trycua', '@ubjs']) {
     const beside = config.win.extraResources.find(set => set.to === `node_modules/${scope}`)
     assert.equal(beside?.from, `node_modules/${scope}`, scope)
+  }
+})
+
+// With only exclusions as plain patterns in win.files or mac.files electron-builder put `**/*` in
+// front of them: the asar took all of app/, and the update build, which writes to another output
+// folder, also took the first build's output and passed the 2 GB an NSIS installer can hold.
+test('every platform packs only the listed app files, whatever the output folder', async () => {
+  // No trailing separator: electron-builder adds its default patterns only for the app folder itself.
+  const appDir = resolve(fileURLToPath(new URL('..', import.meta.url)))
+  const stat = { isDirectory: () => false }
+  for (const output of ['dist-pack', 'dist-next']) {
+    const config = await getConfig(appDir, null, { directories: { output } })
+    for (const platform of ['win', 'mac', 'linux']) {
+      const outDir = join(appDir, output)
+      const packager = { info: { projectDir: appDir, buildResourcesDir: 'build', config, isPrepackedAppAsar: false, debugLogger: { isEnabled: false } } }
+      const matchers = getMainFileMatchers(appDir, join(outDir, 'resources', 'app'), value => value, config[platform] ?? {}, packager, outDir, false)
+      const filters = matchers.map(matcher => matcher.createFilter())
+      const packed = file => filters.some(filter => filter(join(appDir, file), stat))
+      const where = `${platform}, output ${output}`
+      for (const matcher of matchers) assert.equal(matcher.patterns.includes('**/*'), false, `${where}: ${JSON.stringify(matcher.patterns)}`)
+      for (const file of ['package.json', 'src/main.mjs', 'ui/dist/index.html', 'assets/icon.ico']) {
+        assert.equal(packed(file), true, `${where}: ${file}`)
+      }
+      for (const file of [
+        'test/package.test.mjs', 'scripts/dist.mjs', 'ui/src/main.js', 'native/README.md', 'flow/BUN-LICENSE.md',
+        'vite.config.js', '.npmrc', '.toonflow/work/cache/bun.zip', 'build/runtime-cache/archive.tar.gz',
+        'dist-pack/MoMo-Bot-0.4.7-win-x64.exe', 'dist-pack/win-unpacked/resources/app.asar',
+        'dist-next/MoMo-Bot-0.4.8-win-x64.exe', 'dist-next/win-unpacked/resources/app.asar',
+      ]) assert.equal(packed(file), false, `${where}: ${file}`)
+    }
   }
 })
 

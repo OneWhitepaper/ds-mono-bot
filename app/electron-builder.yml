@@ -77,9 +77,13 @@ win:
   # Windows' loader, which cannot open a file inside the asar, unpacked or not (#1025). Out here
   # the SDK and the @ubjs runtime it imports are plain files, and the computer-use provider's
   # import goes up from app.asar/node_modules to resources/node_modules and finds them.
+  # A file set, not plain patterns: with only exclusions as plain patterns here electron-builder
+  # adds `**/*` in front of them and packs all of app/ into the asar (tests, scripts, the Flow
+  # build folder and any earlier output folder), on top of the top-level `files`.
   files:
-    - '!node_modules/@trycua{,/**/*}'
-    - '!node_modules/@ubjs{,/**/*}'
+    - filter:
+        - '!node_modules/@trycua{,/**/*}'
+        - '!node_modules/@ubjs{,/**/*}'
   extraResources:
     - from: build/sayhand-${arch}
       to: sayhand
@@ -102,8 +106,10 @@ nsis:
 mac:
   target: zip
   # The desktop uses MoMo's provider through DSH's public helperPath contract.
+  # A file set for the same reason as win.files: plain exclusions alone would pack all of app/.
   files:
-    - '!node_modules/@deepseek-ai/dsh-cua-macos{,/**/*}'
+    - filter:
+        - '!node_modules/@deepseek-ai/dsh-cua-macos{,/**/*}'
   extraResources:
     - from: build/momo-computer-use/MoMo Computer Use.app
       to: momo-computer-use/MoMo Computer Use.app

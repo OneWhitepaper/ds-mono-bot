@@ -17,6 +17,11 @@ on:
         type: boolean
         default: false
 
+env:
+  MOMO_DISTRIBUTION_ORIGIN: ${{ vars.MOMO_DISTRIBUTION_ORIGIN }}
+  MOMO_DISTRIBUTION_PUBLIC_KEY: ${{ vars.MOMO_DISTRIBUTION_PUBLIC_KEY }}
+  MOMO_DISTRIBUTION_RELEASE: ${{ github.event_name == 'release' && '1' || '0' }}
+
 permissions:
   contents: read
 
@@ -50,6 +55,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
+      - name: Require the release origin and verification key
+        if: github.event_name == 'release'
+        env:
+          ENABLED: ${{ vars.MOMO_DISTRIBUTION_ENABLED }}
+        run: |
+          test "$ENABLED" = true
+          test -n "$MOMO_DISTRIBUTION_PUBLIC_KEY"
       - name: Check the tag and the branch
         if: github.event_name == 'release'
         env:
@@ -289,6 +301,18 @@ jobs:
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
+      - name: Stage verified components and desktop installers
+        if: github.event_name == 'release' && vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        run: node scripts/distribution.mjs stage
+      - name: Upload distribution payload
+        if: github.event_name == 'release' && vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: distribution-app-windows
+          path: app/.build/publish/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
       - name: Save the locked runtime archives
         if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -368,6 +392,18 @@ jobs:
         env:
           # Standard Deflate level 5 cuts macOS zip time substantially with ~1% size difference.
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
+      - name: Stage verified components and desktop installers
+        if: github.event_name == 'release' && vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        run: node scripts/distribution.mjs stage
+      - name: Upload distribution payload
+        if: github.event_name == 'release' && vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: distribution-app-macos-arm64
+          path: app/.build/publish/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
       - name: Save the locked runtime archives
         if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -448,6 +484,18 @@ jobs:
       - run: npm run dist
         env:
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
+      - name: Stage verified components and desktop installers
+        if: github.event_name == 'release' && vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        run: node scripts/distribution.mjs stage
+      - name: Upload distribution payload
+        if: github.event_name == 'release' && vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: distribution-app-macos-x64
+          path: app/.build/publish/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
       - name: Save the locked runtime archives
         if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -523,6 +571,18 @@ jobs:
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
+      - name: Stage verified components and desktop installers
+        if: github.event_name == 'release' && vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        run: node scripts/distribution.mjs stage
+      - name: Upload distribution payload
+        if: github.event_name == 'release' && vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: distribution-app-linux
+          path: app/.build/publish/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
       - name: Save the locked runtime archives
         if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -832,3 +892,10 @@ jobs:
       - name: Refresh the download table on the release
         if: github.event_name == 'release'
         run: gh release edit "$TAG" --notes-file "$RUNNER_TEMP/body.md"
+
+  distribution:
+    needs: [downloads, downloads-macos-x64]
+    if: github.event_name == 'release' && vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+    uses: ./.github/workflows/distribution.yml
+    with:
+      revision: ${{ github.sha }}

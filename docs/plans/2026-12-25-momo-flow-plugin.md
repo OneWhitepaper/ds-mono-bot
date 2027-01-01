@@ -12,12 +12,15 @@ projects and settings available for a later install.
 Build the pinned MIT-licensed application from the `plugins/Toonflow-app` Git
 submodule (fetch the exact commit if absent), using the matching
 Bun executable on the target OS and architecture. Bundle the web app, server,
-nodes, tools, extensions, panels, MCP support and skills together as desktop resources
-outside the asar. Include the upstream source archive, license and dependency
+nodes, tools, extensions, panels, MCP support and skills in a platform-specific
+component archive. Include the upstream source archive, license and dependency
 notices. Apply the patches and Vue components from `app/flow` to a disposable
 checkout and use the same MoMo Flow icon as the desktop catalog. Fingerprint
 the patches, components, logo, host and build script for reproducible rebuilds.
-The desktop release controls bundled updates.
+The [MoMo distribution service](2027-01-01-momo-distribution.md) publishes
+compatible builds independently of the desktop installer. The plugin center
+shows the package version and download size. The desktop settings page also
+offers updates, repair and uninstall.
 
 ## Desktop account
 
@@ -78,7 +81,7 @@ native preload. Access to the site follows Toonflow's own authentication rules.
 
 On navigation or reload discard stale placement requests. On service failure
 close the view and present retry. On account change or exit close the view and
-stop the process. Install checks the bundled runtime before recording success.
+stop the process. Install verifies the signed runtime before recording success.
 
 An upgrade identifies bundled MoMo Flow 2.1.0 tools by file digest, including after
 a restore or downgrade. Tools the user edited, removed or installed separately

@@ -1,4 +1,5 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
+import { EMPTY_LIST, NO_OBJ_HOOK, NO_WORK_HOOK, NO_SESSIONS_HOOK, NO_CONN_HOOK } from './empty-hooks.js'
 import { createChunkLoader } from './retryable-lazy.js'
 import { createElement as h, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
@@ -30,7 +31,7 @@ import { lruGet, lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
-import { ArrowUpIcon, FolderIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
+import { ArrowUpIcon, ChevronDownIcon, ChevronUpIcon, FolderIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
@@ -132,15 +133,7 @@ export function attachmentLimitsOf(roster) {
     imageTypes: Array.isArray(raw?.mediaTypes) && raw.mediaTypes.length > 0 ? new Set(raw.mediaTypes) : STAGED_IMAGE_TYPES,
   }
 }
-const EMPTY_OBJ = {}
-const EMPTY_LIST = Object.freeze([])
-const EMPTY_WORK = { bots: {}, approvals: [] }
-const EMPTY_SESSIONS = { ids: [], byId: {} }
-const CONNECTED_STATE = Object.freeze({ status: 'connected' })
-const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
-const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
-const NO_SESSIONS_HOOK = selector => selector(EMPTY_SESSIONS)
-const NO_CONN_HOOK = selector => selector(CONNECTED_STATE)
+const isDisconnected = state => (state?.status ?? 'connected') !== 'connected'
 
 const MemoWorkflowActivityDock = memo(WorkflowActivityDock)
 const MemoDesktopQueueDock = memo(DesktopQueueDock)
@@ -628,7 +621,7 @@ export const Composer = memo(function Composer({
   const roster = useRoster(value => value)
   const sessions = (useSessions ?? NO_SESSIONS_HOOK)(value => value)
   const sessionQueue = (useSessionQueues ?? NO_OBJ_HOOK)(map => map?.[sessionId] ?? EMPTY_LIST)
-  const reconnecting = (useConnection ?? NO_CONN_HOOK)(state => (state?.status ?? 'connected') !== 'connected')
+  const reconnecting = (useConnection ?? NO_CONN_HOOK)(isDisconnected)
   const isRoomChat = Boolean(roster.roomsById?.[sessionId])
   const isBotDm = Boolean(roster.byId?.[sessionId]) && !isRoomChat
   const isTeamChat = Boolean(roster.byId?.[sessionId] || roster.roomsById?.[sessionId])
@@ -673,6 +666,9 @@ export const Composer = memo(function Composer({
   const [dismissedKey, setDismissedKey] = useState(null)
   const [referenceTrigger, setReferenceTrigger] = useState(null)
   const field = useRef(null)
+  const [longDraft, setLongDraft] = useState(false)
+  const [expandedDraftChat, setExpandedDraftChat] = useState(null)
+  const draftExpanded = Boolean(text) && expandedDraftChat === chatKey
   const fileInput = useRef(null)
   const openModelRef = useRef(undefined)
   const openPermissionRef = useRef(undefined)
@@ -960,16 +956,33 @@ export const Composer = memo(function Composer({
     return () => { offFeed?.() }
   }, [needsControls, hasExternalControls, sessionId, feed, setClassicControls])
 
-  useLayoutEffect(() => {
+  const measureDraft = useCallback(() => {
     const node = field.current
     if (!node) return
-    if (!text) {
-      if (node.style.height !== '') node.style.height = ''
-      return
-    }
     node.style.height = 'auto'
-    node.style.height = `${node.scrollHeight}px`
-  }, [text])
+    const height = node.scrollHeight
+    node.style.height = node.value ? `${height}px` : ''
+    const style = globalThis.getComputedStyle?.(node)
+    const line = Number.parseFloat(style?.lineHeight)
+    const padding = (Number.parseFloat(style?.paddingTop) || 0) + (Number.parseFloat(style?.paddingBottom) || 0)
+    setLongDraft(Boolean(node.value) && height - padding >= line * 2.5)
+  }, [])
+  useLayoutEffect(() => {
+    measureDraft()
+    if (!text) setExpandedDraftChat(null)
+  }, [text, draftExpanded, measureDraft])
+  useLayoutEffect(() => {
+    const node = field.current
+    if (!node || typeof ResizeObserver !== 'function') return undefined
+    let width = node.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (width === node.clientWidth) return
+      width = node.clientWidth
+      measureDraft()
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [measureDraft])
   const mountedFocusRef = useRef(false)
   useEffect(() => {
     const isMount = !mountedFocusRef.current
@@ -2929,7 +2942,8 @@ export const Composer = memo(function Composer({
         : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
       : placeholder
 
-  const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '' },
+  const resizeLabel = draftExpanded ? t('Collapse draft') : t('Expand draft')
+  const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '', 'data-draft-expanded': draftExpanded || undefined },
     h('textarea', {
       ref: field,
       rows: 1,
@@ -3072,6 +3086,19 @@ export const Composer = memo(function Composer({
 
   const inputRightEntries = useSlotEntries(slots, CONVERSATION_INPUT_RIGHT_SLOT)
   const trailingControls = h('div', { className: 'dsb-composer-trailing' },
+    longDraft || draftExpanded ? h('button', {
+      type: 'button',
+      className: 'dsb-draft-resize',
+      disabled,
+      'aria-label': resizeLabel,
+      'aria-expanded': draftExpanded,
+      title: resizeLabel,
+      onMouseDown: event => event.preventDefault(),
+      onClick: () => {
+        setExpandedDraftChat(draftExpanded ? null : chatKey)
+        field.current?.focus({ preventScroll: true })
+      },
+    }, h(draftExpanded ? ChevronDownIcon : ChevronUpIcon)) : null,
     inputRightEntries.map((entry, idx) => h(SlotEntryView, {
       key: entry.id ?? entry.order ?? idx,
       name: CONVERSATION_INPUT_RIGHT_SLOT,
@@ -3250,6 +3277,7 @@ export const ComposerArea = memo(function ComposerArea({
   dmWriting,
   pendingQueue,
   hiddenQueueIds = null,
+  watchParked = null,
   composerRootRef,
   addFilesRef,
   withdrawRef,
@@ -3278,6 +3306,8 @@ export const ComposerArea = memo(function ComposerArea({
   const sessionRunning = hooks.useSessionStatus(map => map.get(composerSessionId)?.running === true)
   const running = sessionRunning || (!isRoom && dmWriting)
   if (runningRef) runningRef.current = running
+  const reconnecting = (hooks.useConnection ?? NO_CONN_HOOK)(isDisconnected)
+  useEffect(() => (reconnecting ? undefined : watchParked?.(running)), [watchParked, running, reconnecting])
 
   const hasSharedSessionControls = typeof onExternalSessionControlsChange === 'function'
   const [localSessionControls, setLocalSessionControls] = useState(null)

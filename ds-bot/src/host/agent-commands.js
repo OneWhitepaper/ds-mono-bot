@@ -248,7 +248,7 @@ export function install(rt) {
           shield.warned.delete(name)
           continue
         }
-        if (error?.code === 'INACTIVE_EFFECT' || !isShieldActive(shield)) {
+        if (['INACTIVE_EFFECT', 'NOT_LIVE', 'DISPOSED'].includes(error?.code) || !isShieldActive(shield)) {
           teardownShield(shield)
           return
         }

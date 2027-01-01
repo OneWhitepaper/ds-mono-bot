@@ -1,0 +1,77 @@
+name: Publish MoMo distribution
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: momo-distribution
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    environment: momo-distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MOMO_DISTRIBUTION_ORIGIN: ${{ vars.MOMO_DISTRIBUTION_ORIGIN }}
+      SERVER: ${{ vars.MOMO_DISTRIBUTION_SERVER }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: distribution-*
+          merge-multiple: true
+          path: site
+      - name: Authenticate and read the last signed catalog
+        env:
+          HOST_KEYS: ${{ vars.MOMO_DISTRIBUTION_HOST_KEYS }}
+          SSH_PRIVATE_KEY: ${{ secrets.MOMO_DISTRIBUTION_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$SERVER" =~ ^[[:alnum:]_.-]+@[[:alnum:].-]+$ ]]
+          mkdir -p -m 700 ~/.ssh
+          printf '%s\n' "$HOST_KEYS" > ~/.ssh/known_hosts
+          eval "$(ssh-agent -s)"
+          ssh-add - <<< "$SSH_PRIVATE_KEY"
+          echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+          echo "SSH_AGENT_PID=$SSH_AGENT_PID" >> "$GITHUB_ENV"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$SERVER" \
+            'cd /srv/momo-download && if test -e current; then cat current/manifests/catalog.json; fi' > previous.json
+      - name: Sign a complete catalog
+        env:
+          MOMO_DISTRIBUTION_PRIVATE_KEY: ${{ secrets.MOMO_DISTRIBUTION_PRIVATE_KEY }}
+          MOMO_RELEASE_NOTES: ${{ github.event.release.body }}
+        run: |
+          set -euo pipefail
+          test -f site/platform-win32-x64.json
+          test -f site/platform-darwin-arm64.json
+          test -f site/platform-linux-x64.json
+          args=()
+          if test -s previous.json; then args+=(previous.json); fi
+          node app/scripts/distribution.mjs assemble site "${args[@]}"
+      - name: Verify the upload and switch the live catalog
+        run: |
+          set -euo pipefail
+          release="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          expected=initial
+          if test -s previous.json; then expected=$(sha256sum previous.json | cut -d' ' -f1); fi
+          (cd site && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          ssh "$SERVER" "mkdir -p /srv/momo-download/incoming/$release"
+          rsync -a --partial --chmod=D755,F644 site/ "$SERVER:/srv/momo-download/incoming/$release/"
+          ssh "$SERVER" bash -s -- "$release" "$expected" < deploy/distribution/activate.sh
+      - name: Close the release agent
+        if: always() && env.SSH_AGENT_PID != ''
+        run: ssh-agent -k

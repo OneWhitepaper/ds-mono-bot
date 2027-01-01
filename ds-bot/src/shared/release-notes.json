@@ -399,6 +399,31 @@
     "notes": {
       "zh": {
         "intro": "更稳更快，新增托盘状态、排版升级与多项体验改进。",
+        "cards": [
+          {
+            "id": "settings-guide",
+            "title": "设置引导与外观",
+            "summary": "通过分步引导找到常用设置，也可以直接试换主题。",
+            "preview": "settings-layout",
+            "platforms": ["desktop", "plugin"],
+            "action": { "type": "navigate", "page": "appearance", "label": "打开外观设置" }
+          },
+          {
+            "id": "extensions-hub",
+            "title": "插件与连接器",
+            "summary": "在扩展中心查看插件、连接器以及它们的访问权限。",
+            "preview": "extensions-hub",
+            "platforms": ["desktop", "plugin"],
+            "action": { "type": "navigate", "page": "plugins", "label": "打开扩展中心" }
+          },
+          {
+            "id": "workspace-editor",
+            "title": "编辑工作区文件",
+            "summary": "在「文件」侧栏编辑并保存 UTF-8 文本。",
+            "preview": "workspace-editor",
+            "platforms": ["desktop"]
+          }
+        ],
         "items": [
           "系统托盘直接显示近期 Bot 状态与快捷操作，不切窗口也能一眼看清",
           "聊天排版升级，中文粗体更准确，引用和批注更紧凑，右侧支持音视频预览",
@@ -410,6 +435,31 @@
       },
       "en": {
         "intro": "Faster and steadier, with tray Bot status, richer Markdown, and cleaner controls.",
+        "cards": [
+          {
+            "id": "settings-guide",
+            "title": "Settings guide and appearance",
+            "summary": "Find common settings with a step-by-step guide and try a theme right here.",
+            "preview": "settings-layout",
+            "platforms": ["desktop", "plugin"],
+            "action": { "type": "navigate", "page": "appearance", "label": "Open Appearance" }
+          },
+          {
+            "id": "extensions-hub",
+            "title": "Plugins and connectors",
+            "summary": "Find plugins, connectors, and their access controls in Extensions.",
+            "preview": "extensions-hub",
+            "platforms": ["desktop", "plugin"],
+            "action": { "type": "navigate", "page": "plugins", "label": "Open Extensions" }
+          },
+          {
+            "id": "workspace-editor",
+            "title": "Edit workspace files",
+            "summary": "Edit and save UTF-8 text files directly from the desktop Files sidebar.",
+            "preview": "workspace-editor",
+            "platforms": ["desktop"]
+          }
+        ],
         "items": [
           "System tray now shows recent Bot status and quick actions at a glance",
           "Richer Markdown typography, compact quote chips, and right-panel video and audio preview",

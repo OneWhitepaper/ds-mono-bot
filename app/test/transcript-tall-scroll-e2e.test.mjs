@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build as viteBuild } from 'vite'
 import baseConfig, { toVitePath } from '../vite.config.js'
 import { launchTestBrowser, NO_TEST_BROWSER } from './helpers/test-browser.mjs'
@@ -173,13 +173,14 @@ window.__mount = (config) => {
       },
     })
 
-    const bundle = readFileSync(join(outDir, 'bundle.js'), 'utf8')
-    const html = `<!doctype html><html><head><style id="ds-bot-css"></style><style>${appCss}</style></head><body style="margin:0;background:#18181b"><div id="root"></div><script>${bundle.replace(/<\/script>/gi, '<\\/script>')}</script></body></html>`
+    const fixture = join(outDir, 'fixture.html')
+    writeFileSync(fixture, `<!doctype html><html><head><style id="ds-bot-css"></style><style>${appCss}</style></head><body style="margin:0;background:#18181b"><div id="root"></div><script src="./bundle.js"></script></body></html>`)
 
     const page = await browser.newPage({ viewport: { width: 1000, height: 960 } })
     const errors = []
-    page.on('pageerror', e => errors.push(String(e)))
-    await page.setContent(html, { waitUntil: 'load' })
+    page.on('pageerror', e => errors.push(e.stack ?? String(e)))
+    await page.goto(pathToFileURL(fixture).href, { waitUntil: 'load' })
+    assert.equal(await page.evaluate(() => typeof window.__mount), 'function', errors.join('\n'))
 
     const waitFrames = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 50)))))
     const inspect = () => page.evaluate(() => {

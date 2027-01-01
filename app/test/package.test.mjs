@@ -9,9 +9,9 @@ import { AppFileWalker } from 'app-builder-lib/out/util/AppFileWalker.js'
 import { WinPackager } from 'electron-builder'
 import { parse } from 'yaml'
 
-test('packaged auto-updates use the OneWhitepaper GitHub release feed', () => {
+test('packaged auto-updates use the MoMo distribution feed', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
-  assert.deepEqual(config.publish, { provider: 'github', owner: 'OneWhitepaper', repo: 'ds-mono-bot' })
+  assert.deepEqual(config.publish, { provider: 'generic', url: 'https://download.agentera.com.cn/desktop/' })
 })
 
 const linkedPackagePath = (packages, location) => {
@@ -223,10 +223,11 @@ test('every platform packs only the listed app files, whatever the output folder
   }
 })
 
-test('the Windows package looks for SayHand for its own architecture beside the asar', () => {
+test('the desktop installer bundles Flow and downloads Go separately', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
   const runtime = config.win.extraResources.find(set => set.to === 'sayhand')
-  assert.equal(runtime?.from, 'build/sayhand-${arch}')
+  assert.equal(runtime, undefined)
+  assert.deepEqual(config.extraResources.find(set => set.to === 'momo-flow'), { from: 'build/momo-flow', to: 'momo-flow' })
   assert.equal(config.extraResources.some(set => set.to === 'sayhand'), false)
   const shouldSign = WinPackager.prototype.shouldSignFile.bind({ platformSpecificBuildOptions: config.win })
   assert.deepEqual(config.win.signExts, ['!sayhand.exe', '!sayhand.com'])

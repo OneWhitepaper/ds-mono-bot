@@ -130,6 +130,7 @@
 | [DeepSeek 对话导入](2026-12-24-deepseek-chat-import.md) | 2026-12-24 |
 | [MoMo Flow desktop plugin](2026-12-25-momo-flow-plugin.md) | 2026-12-25 |
 | [MoMo Go in MoMo Desktop](2026-12-28-sayhand.md) | 2026-12-28 |
+| [MoMo distribution](2027-01-01-momo-distribution.md) | 2027-01-01 |
 
 ### 7. 界面与交互
 

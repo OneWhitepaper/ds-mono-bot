@@ -8,7 +8,7 @@ ARG NODE_IMAGE=node:24.24.0-bookworm-slim
 FROM ${NODE_IMAGE} AS build
 
 ARG NPM_REGISTRY=https://registry.npmjs.org/
-ARG DSH_VERSION=0.4.1-alpha.1
+ARG DSH_VERSION=0.4.1-alpha.2
 
 RUN corepack enable \
     && npm config set registry "$NPM_REGISTRY" --global \

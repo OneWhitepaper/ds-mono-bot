@@ -662,6 +662,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
             onChange: next => setField('web:searchProvider', next),
           }))) : null,
       showSearchApiFields ? h(Fragment, null,
+        h('p', { className: 'dsb-engine-field-wrap bt-muted' }, t('DeepSeek Search API also supports image search.')),
         h('div', { className: 'dsb-engine-field-wrap' },
           h(EngineRow, { label: t('Results per search'), settingId: 'ws-results-per-search' },
             h('div', { className: 'dsb-engine-inline' },

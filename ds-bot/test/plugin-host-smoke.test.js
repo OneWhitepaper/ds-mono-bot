@@ -724,11 +724,11 @@ async function createStrictClientHost(t, {
       await sessionStatusFiber.dispose()
       sessionStatusFiber = null
     }
-    sessionStatusFiber = await root.plugin({
+    sessionStatusFiber = root.plugin({
       name: 'host:uiSession.sessionStatus',
       apply(c) { c.provide('uiSession.sessionStatus', store) },
     })
-    return sessionStatusFiber
+    await sessionStatusFiber
   }
   const unmountSessionStatus = async () => {
     if (!sessionStatusFiber) return
@@ -746,11 +746,11 @@ async function createStrictClientHost(t, {
       await sidebarMountedFiber.dispose()
       sidebarMountedFiber = null
     }
-    sidebarMountedFiber = await root.plugin({
+    sidebarMountedFiber = root.plugin({
       name: 'host:sidebarRight.mounted',
       apply(c) { c.provide('sidebarRight.mounted', store) },
     })
-    return sidebarMountedFiber
+    await sidebarMountedFiber
   }
   const unmountSidebarRightMounted = async () => {
     if (!sidebarMountedFiber) return
@@ -898,7 +898,7 @@ test('strict Cordis host faithfully reproduces #2383 / #2384 when reading undecl
   // Self-verify that a throwing child `ctx.inject(...)` fiber is captured in `calls.fiberErrors`
   // rather than silently swallowed.
   const beforeCount = host.calls.fiberErrors.length
-  const parentFiber = await host.root.plugin({
+  const parentFiber = host.root.plugin({
     name: 'repro-child-inject-failure',
     inject: [],
     apply(ctx) {
@@ -907,6 +907,7 @@ test('strict Cordis host faithfully reproduces #2383 / #2384 when reading undecl
       })
     },
   })
+  await parentFiber
   await delay(20)
   assert.ok(
     host.calls.fiberErrors.slice(beforeCount).some(entry => /child-inject-boom/.test(entry.message)),
@@ -954,7 +955,8 @@ test('Classic Agent mode keeps Bot questions answerable without taking over the 
   const { window, document, apiCalls, dispose } = installDomGlobals(t, { statePayload })
   const host = await createStrictClientHost(t, { splitDotted: true })
   const built = loadBuiltClientBundle(window)
-  const fiber = await host.root.plugin({ name: 'ds-bot', inject: built.inject, apply: built.apply })
+  const fiber = host.root.plugin({ name: 'ds-bot', inject: built.inject, apply: built.apply })
+  await fiber
   const center = document.createElement('main')
   center.setAttribute('data-conversation-content', '')
   center.innerHTML = '<div data-chat-flow></div><div data-composer-seat><div id="input-dock"></div><textarea aria-label="Native composer"></textarea></div>'
@@ -1015,11 +1017,12 @@ test('built client.js mounts cleanly on strict split-service DSH host (#2383/#23
   try {
     const built = loadBuiltClientBundle(window)
 
-    const fiber = await host.root.plugin({
+    const fiber = host.root.plugin({
       name: 'ds-bot',
       inject: built.inject,
       apply: built.apply,
     })
+    await fiber
     // Allow initial roster pull + child inject fibers to settle.
     await delay(40)
     assert.deepEqual(host.calls.fiberErrors, [], 'no child fiber errors should occur on mount')
@@ -1235,11 +1238,12 @@ test('built client.js also activates cleanly on DSH 0.2.2-rc.5 host without dott
     try {
       const built = loadBuiltClientBundle(domEnv.window)
 
-      const fiber = await host.root.plugin({
+      const fiber = host.root.plugin({
         name: 'ds-bot',
         inject: built.inject,
         apply: built.apply,
       })
+      await fiber
       await delay(40)
       assert.deepEqual(host.calls.fiberErrors, [], 'no fiber errors on 0.2.2-rc.5 host mount')
 
@@ -1277,11 +1281,12 @@ test('built client.js also activates cleanly on DSH 0.2.2-rc.5 host without dott
     try {
       const built = loadBuiltClientBundle(domEnv.window)
 
-      const fiber = await host.root.plugin({
+      const fiber = host.root.plugin({
         name: 'ds-bot',
         inject: built.inject,
         apply: built.apply,
       })
+      await fiber
       await delay(40)
       assert.deepEqual(host.calls.fiberErrors, [], 'no fiber errors before late dotted services arrive')
 
@@ -1449,11 +1454,12 @@ test('cold start applies active locale synchronously before first state pull and
   const host = await createStrictClientHost(t, { splitDotted: true, activeLocale: 'zh' })
   try {
     const built = loadBuiltClientBundle(domEnv.window)
-    const fiber = await host.root.plugin({
+    const fiber = host.root.plugin({
       name: 'ds-bot',
       inject: built.inject,
       apply: built.apply,
     })
+    await fiber
     await delay(40)
 
     const firstState = domEnv.apiCalls.find(entry => entry.endpoint === 'state')
@@ -1524,11 +1530,12 @@ test('#2278: wrapped sidebar.workspaces with clobbered actions keeps landOn/open
   })
   try {
     const built = loadBuiltClientBundle(window)
-    const fiber = await host.root.plugin({
+    const fiber = host.root.plugin({
       name: 'ds-bot',
       inject: built.inject,
       apply: built.apply,
     })
+    await fiber
     await delay(40)
 
     // Wait past the 250ms verifySidebar check BEFORE mounting React to ensure an already-registered
@@ -1602,11 +1609,12 @@ test('#2278: SettingsShell, AccountLauncher, and Overlays keep actions.openSetti
   })
   try {
     const built = loadBuiltClientBundle(window)
-    const fiber = await host.root.plugin({
+    const fiber = host.root.plugin({
       name: 'ds-bot',
       inject: built.inject,
       apply: built.apply,
     })
+    await fiber
     await delay(40)
 
     const settingsEntry = host.slots.entries('sidebar.settings')[0]
@@ -1716,11 +1724,12 @@ test('#2278 / #559 guard: verifySidebar still remounts shell when sidebar.worksp
 
   try {
     const built = loadBuiltClientBundle(domEnv.window)
-    const fiber = await host.root.plugin({
+    const fiber = host.root.plugin({
       name: 'ds-bot',
       inject: built.inject,
       apply: built.apply,
     })
+    await fiber
     await delay(350)
     assert.equal(
       warnings.filter(msg => msg.includes('sidebar entry missing after shell mount')).length,
@@ -1778,7 +1787,8 @@ test('plugin main host entry (plugin.js) mounts under strict sibling-fiber Cordi
     })
   }
 
-  const fiber = await root.plugin(pluginEntry, { home, github: false, diagnosticsFile: false })
+  const fiber = root.plugin(pluginEntry, { home, github: false, diagnosticsFile: false })
+  await fiber
   await delay(30)
   assert.ok(routes['/api/bot'], 'plugin.js should register /api/bot under strict Cordis inject enforcement')
   await fiber.dispose()

@@ -21,9 +21,9 @@ test('a Bot with no look of its own never gets the whale, gray, brown, or black'
   assert.deepEqual([...colors].sort(), [...DEFAULT_COLORS].sort())
 })
 
-test('redesigned characters render flat 3/4 silhouettes, include the MoMo cat alongside the 20 animated shapes, and alias replaced keys', () => {
-  assert.equal(PICKER_SHAPES.length, 21)
-  assert.ok(PICKER_SHAPES.includes('momo-cat'))
+test('redesigned characters render flat 3/4 silhouettes, include the MoMo cat and its companions ahead of the 20 animated shapes, and alias replaced keys', () => {
+  assert.equal(PICKER_SHAPES.length, 24)
+  assert.deepEqual(PICKER_SHAPES.slice(0, 4), ['momo-cat', 'momo-bunny', 'momo-bear', 'momo-star'])
   for (const retired of ['zed', 'wave', 'hex', 'cushion', 'ring', 'gem', 'magnet', 'dolphin', 'turtle', 'crab', 'puffer', 'jelly', 'starfish', 'seahorse']) {
     assert.ok(!PICKER_SHAPES.includes(retired), `${retired} should stay out of PICKER_SHAPES`)
   }

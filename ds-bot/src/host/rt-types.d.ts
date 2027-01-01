@@ -276,6 +276,8 @@ export interface HostRuntime {
   cancelWork: any
   /** @owner src/host/tools.js */
   cancelWorkByUser: any
+  /** @owner src/host/agents.js */
+  canDeleteAgentSessions: any
   /** @owner src/host/watch-tools.js */
   canManageWatchesInSession: any
   /** @owner src/host/bot-tasks.js */
@@ -556,6 +558,8 @@ export interface HostRuntime {
   defaultTeamFolder: any
   /** @owner src/host/watches.js */
   deferWatchRoomDelivery: any
+  /** @owner src/host/agents.js */
+  deleteAgentSession: any
   /** @owner src/host/roster.js */
   deleteBot: any
   /** @owner src/host/roster.js */
@@ -1976,6 +1980,8 @@ export interface HostRuntime {
   saveProviderModels: any
   /** @owner src/host/roster.js */
   saveSection: any
+  /** @owner src/host/groups.js */
+  sayWorkerStarted: any
   /** @owner src/host/handoffs.js */
   scanDuplicateAdmission: any
   /** @owner src/host/groups.js */

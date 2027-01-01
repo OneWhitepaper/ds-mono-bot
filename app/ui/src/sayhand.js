@@ -1,6 +1,7 @@
 import { createElement as h, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { text } from './sayhand-text.js'
 import { watchEmbeddedPanel } from './embedded-panel.js'
+import { DownloadProgress, useComponents } from './component-status.js'
 
 export const SAYHAND_ID = 'sayhand'
 export const SAYHAND_NAME = 'MoMo Go'
@@ -19,12 +20,15 @@ const errors = {
 }
 
 export function SayHandPage({ covered }) {
+  const { items, command } = useComponents()
+  const item = items['momo-go']
   const bridge = globalThis.dsBotApp?.sayHand
   const [status, setStatus] = useState({ state: bridge ? 'loading' : 'unsupported' })
   const viewport = useRef(null)
   const slot = useRef(null)
   const { state, settings, error } = status
-  const expanded = settings === 'opening' || settings === 'embedded'
+  const preparing = item && item.state !== 'idle' && state !== 'running'
+  const expanded = !preparing && (settings === 'opening' || settings === 'embedded')
   const request = useCallback(async (action, box) => {
     try {
       const next = await bridge[action](box)
@@ -78,6 +82,9 @@ export function SayHandPage({ covered }) {
   }, [bridge, expanded, covered, request])
 
   function content() {
+    if (preparing) {
+      return h(DownloadProgress, { item, command, onResume: () => request('start') })
+    }
     if (expanded) {
       return h('div', { className: 'dsb-sayhand-native', ref: slot },
         settings === 'opening' && h('p', { role: 'status' }, text('Starting MoMo Go…')))

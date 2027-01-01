@@ -1,0 +1,47 @@
+.dsb-components {
+  display: grid;
+  gap: 16px;
+  padding-block: 8px;
+  color: var(--bt-ink);
+}
+
+.dsb-components > button { justify-self: end; }
+
+.dsb-component-row {
+  display: grid;
+  gap: 10px;
+  padding-block: 16px;
+  border-top: 1px solid var(--bt-line);
+}
+
+.dsb-component-name, .dsb-component-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsb-component-name > img { width: 26px; height: 26px; }
+.dsb-component-name strong { font-size: 14px; font-weight: 600; }
+.dsb-component-progress {
+  display: grid;
+  gap: 10px;
+  max-width: 100%;
+  padding-block: 6px;
+  font-size: 13px;
+  color: var(--bt-ink-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.dsb-component-progress progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--bt-accent);
+}
+
+.dsb-sayhand-scroll > .dsb-component-progress,
+.dsb-flow-panel > .dsb-component-progress {
+  width: min(420px, 88%);
+  margin: auto;
+}

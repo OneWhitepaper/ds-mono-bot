@@ -59,7 +59,8 @@ async function startHost(t, { listDelayMs, model, llm } = {}) {
   root.provide('sessionTitle', { rename: async () => {} })
   root.provide('sessions', { flush: async () => {} })
   let rt
-  const fork = await root.plugin((sub) => { rt = createRuntime(sub, { home }) })
+  const fork = root.plugin((sub) => { rt = createRuntime(sub, { home }) })
+  await fork
   return { root, fork, rt, home }
 }
 

@@ -56,6 +56,11 @@ export function executorOptions(roster, localAgents, extraRefs = []) {
   return groups
 }
 
+/** A Worker's thinking level by name; an id its model does not list stays readable. */
+export function workerEffortLabel(ref, effort, roster) {
+  return effort && (roster.models?.find(model => model.ref === ref)?.reasoning?.efforts?.find(({ id }) => id === effort)?.name ?? effort)
+}
+
 export function WorkMode({ mode, model, actions, roster, disabled, change, portalRef, existing = false }) {
   const [pending, setPending] = useState()
   const [saving, setSaving] = useState(false)

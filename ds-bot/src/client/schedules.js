@@ -509,7 +509,7 @@ function AutomationOff({ view, actions, readOnly, onEnabled, onRetry }) {
 // A plain `start` opens the create form for that Bot or group chat; the
 // `bot:<id>`/`room:<id>` form asks for just that owner's tasks, which is how a
 // Bot's own view gets here.
-export function SchedulesPage({ roster, actions, start }) {
+export function SchedulesPage({ roster, actions, start, onDismissTour = null, onLocalSubview = null }) {
   const readOnly = Boolean(roster?.readOnly)
   const { view, error: loadError, retry } = useSchedulesState(actions)
   // "Show all" lifts the owner filter here: Settings keeps one Scheduled tasks page per
@@ -520,6 +520,12 @@ export function SchedulesPage({ roster, actions, start }) {
   const filter = start?.startsWith('bot:') || start?.startsWith('room:')
   const [editing, setEditing] = useState(null)
   const [adding, setAdding] = useState(Boolean(start) && !filter && !readOnly)
+  const inLocalSubview = adding || editing !== null
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    onLocalSubview('schedules', inLocalSubview)
+    return () => onLocalSubview('schedules', false)
+  }, [onLocalSubview, inLocalSubview])
   if (view === null) {
     if (loadError) {
       return h('div', { className: 'bt-set-card bt-task-off' },
@@ -541,7 +547,7 @@ export function SchedulesPage({ roster, actions, start }) {
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner))
   const canCreate = view.available === true || view.scriptAvailable === true || view.canCheck === true
   const addBar = adding || editing ? null : h('div', { className: 'bt-actions' },
-    canCreate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('New task')) : null,
+    canCreate ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', disabled: readOnly, onClick: () => { if (!readOnly) { onDismissTour?.(); setAdding(true) } } }, h(PlusIcon), t('New task')) : null,
     owner !== null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setOwner(null) }, t('Show all')) : null)
   return [
     !view.available && !adding ? h(AutomationOff, { key: 'off', view, actions, readOnly, onEnabled: publish, onRetry: retry }) : null,
@@ -564,7 +570,10 @@ export function SchedulesPage({ roster, actions, start }) {
           index === 0
             ? h('div', { className: 'bt-la-sec-head' }, h('h3', { className: 'bt-task-head' }, avatar, name), addBar)
             : h('h3', { className: 'bt-task-head' }, avatar, name),
-          h('div', { className: 'bt-set-card' }, tasks.map(task => h(TaskRow, { key: task.id, task, actions, roster, canPause: view.canPause === true, onView: publish, onEdit: setEditing }))))),
+          h('div', { className: 'bt-set-card' }, tasks.map(task => h(TaskRow, {
+            key: task.id, task, actions, roster, canPause: view.canPause === true, onView: publish,
+            onEdit: value => { onDismissTour?.(); setEditing(value) },
+          }))))),
   ]
 }
 

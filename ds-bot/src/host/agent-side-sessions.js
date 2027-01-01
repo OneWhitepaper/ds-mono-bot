@@ -4,7 +4,7 @@ const SESSION_ID = /^[\w-]{1,128}$/
 const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
-export function installAgentSideSessions(rt, { record, writeCheck, agentOf }) {
+export function installAgentSideSessions(rt, { record, writeCheck, agentOf, lockConversation }) {
   const { ctx } = rt
   const rootOf = (agent, sessionId) => {
     const roots = new Set([...(agent.sessions ?? []), ...(agent.retiredSessions ?? [])])
@@ -99,5 +99,9 @@ export function installAgentSideSessions(rt, { record, writeCheck, agentOf }) {
     return agent === undefined ? [] : [...agent.sessions, ...(agent.sideSessions ?? [])
       .filter(item => agentOf(item.id) === agent).map(item => item.id)]
   }
-  Object.assign(rt, { createAgentSideSession, listAgentSideSessions, agentSessionIds })
+  Object.assign(rt, {
+    createAgentSideSession: (sessionId, signal) => lockConversation(sessionId, () => createAgentSideSession(sessionId, signal)),
+    listAgentSideSessions,
+    agentSessionIds,
+  })
 }

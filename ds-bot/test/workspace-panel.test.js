@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { Context } from '@deepseek-ai/cordis'
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -27,12 +29,13 @@ async function waitUntil(predicate, { timeoutMs = 2000, intervalMs = 5, label = 
   }
 }
 
-function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, bots, liveSessions, chatOwners, extraRt, panelHooks, withPrivacy = false, privateArchives = [], config = {} } = {}) {
+function createRuntime(rootDir, { dshHome, workspaceChanges, subprocess, filesystem, bots, liveSessions, chatOwners, extraRt, panelHooks, withPrivacy = false, privateArchives = [], config = {} } = {}) {
   const localFeedEvents = []
   const sharedFeedEvents = []
   const services = new Map()
   if (workspaceChanges) services.set('workspaceChanges', workspaceChanges)
   if (subprocess) services.set('subprocess', subprocess)
+  if (filesystem) services.set('fs', filesystem)
   const botMap = bots ?? { b1: { id: 'b1', name: 'Chief', sessionId: 'b1' } }
   const chatMap = chatOwners ?? new Map(Object.values(botMap).map(b => [b.sessionId ?? b.id, b.id]))
   const ctx = {
@@ -114,6 +117,34 @@ test('workspace-read with check only says whether a file can be read, without pa
   assert.equal((await check('src')).kind, 'dir')
   await assert.rejects(check('gone.md'), error => error.code === 'bot/not-found')
   await assert.rejects(check('../out.md'), error => ['bot/refused', 'bot/not-found'].includes(error.code))
+})
+
+test('workspace-edit saves complete local UTF-8 files using Harness version guards', async t => {
+  const [workDir, dshHome] = ['edit', 'edit-dsh'].map(name => realpathSync.native(mkdtempSync(join(tmpdir(), `dsb-wp-${name}-`))))
+  t.after(() => { for (const dir of [workDir, dshHome]) rmSync(dir, { recursive: true, force: true }) })
+  const filesystem = new LocalFileSystem(new Context(), { cwd: workDir, diffBasisMaxBytes: 1024 * 1024 })
+  const { rt } = createRuntime(workDir, { dshHome, filesystem, config: { ownWindow: true } })
+  const path = join(workDir, 'note.md')
+  writeFileSync(path, '\uFEFF# 初稿\r\n')
+  writeFileSync(join(workDir, 'latin.txt'), Buffer.from([99, 97, 102, 233]))
+  writeFileSync(join(workDir, 'big.txt'), 'a'.repeat(512 * 1024 + 1))
+  writeFileSync(join(dshHome, 'protected.md'), 'outside')
+  const body = { path: 'note.md', sessionId: 'b1', root: workDir, expectedRoot: workDir }
+  const edit = (changes = {}, meta) => rt.workspaceEndpoint('edit', { ...body, ...changes }, undefined, meta)
+  assert.equal((await rt.workspaceEndpoint('read', body)).editable, true)
+  assert.equal((await rt.workspaceEndpoint('read', { ...body, path: 'big.txt' })).editable, undefined)
+  const initial = await edit()
+  assert.equal(initial.text, '# 初稿\r\n')
+  const saved = await edit({ baseVersion: initial.version, text: '# 新内容\n第二行\n' })
+  assert.equal(await fsp.readFile(path, 'utf8'), '\uFEFF# 新内容\r\n第二行\r\n')
+  assert.notEqual(initial.version, saved.version)
+  await assert.rejects(edit({ baseVersion: initial.version, text: 'outdated draft' }), { code: 'bot/stale' })
+  await assert.rejects(edit({ path: 'latin.txt' }), { code: 'bot/invalid' })
+  await assert.rejects(edit({ path: 'big.txt' }), { code: 'bot/invalid' })
+  await assert.rejects(edit({ path: join(dshHome, 'protected.md') }), { code: 'bot/refused' })
+  await assert.rejects(edit({ expectedRoot: dshHome }), { code: 'bot/stale' })
+  await assert.rejects(edit({ sessionId: 'unknown' }), { code: 'bot/refused' })
+  await assert.rejects(edit({}, { remote: true }), { code: 'bot/refused' })
 })
 
 test('workspace-read with check looks in the folder the Session worked in, not the one the chat moved to', async (t) => {

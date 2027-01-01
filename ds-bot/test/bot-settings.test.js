@@ -438,12 +438,12 @@ test('a field takes its class from the page it sits in, and defaults to the Sett
   assert.equal(InlineText({ label: 'Label', value: '', className: 'bt-drawer-role-input' }).props.className, 'bt-drawer-role-input')
 })
 
-test('CharacterGrid stays a flat 21-button grid for legacy and aliased Bot shapes', () => {
-  // Legacy render-only shapes do not append an extra 22nd button to the picker.
+test('CharacterGrid stays a flat 24-button grid for legacy and aliased Bot shapes', () => {
+  // Legacy render-only shapes do not append an extra 25th button to the picker.
   for (const legacy of ['ring', 'gem', 'magnet']) {
     const grid = walk(CharacterGrid({ look: { shape: legacy, color: 'blue' }, onShape() {}, onColor() {} }))
     const buttons = grid.filter(node => node.props?.className === 'bt-shape')
-    assert.equal(buttons.length, 21, `${legacy} should not add a 22nd picker button`)
+    assert.equal(buttons.length, 24, `${legacy} should not add a 25th picker button`)
     assert.equal(grid.some(node => node.props?.className === 'bt-shape-row'), false)
     assert.equal(buttons.some(node => node.props['aria-pressed']), false)
   }
@@ -452,7 +452,7 @@ test('CharacterGrid stays a flat 21-button grid for legacy and aliased Bot shape
   const gridEl = editorNodes.find(node => node.type === CharacterGrid)
   assert.equal(gridEl.props.look.shape, 'octopus')
   const buttons = walk(CharacterGrid(gridEl.props)).filter(node => node.props?.className === 'bt-shape')
-  assert.equal(buttons.length, 21)
+  assert.equal(buttons.length, 24)
   const pressed = buttons.filter(node => node.props['aria-pressed'])
   assert.equal(pressed.length, 1)
   assert.equal(pressed[0].props['aria-label'], 'Octopus')
@@ -466,13 +466,13 @@ test('CharacterGrid stays a flat 21-button grid for legacy and aliased Bot shape
   })
   try {
     const withCustom = walk(CharacterGrid({ look: { shape: 'ring', color: 'blue' }, onShape() {}, onColor() {} })).filter(node => node.props?.className === 'bt-shape')
-    assert.equal(withCustom.length, 22)
+    assert.equal(withCustom.length, 25)
     assert.equal(withCustom.some(node => node.props['aria-label'] === 'Custom Ring' && node.props['aria-pressed']), true)
   } finally {
     unregisterRing()
   }
   const afterUnregister = walk(CharacterGrid({ look: { shape: 'ring', color: 'blue' }, onShape() {}, onColor() {} })).filter(node => node.props?.className === 'bt-shape')
-  assert.equal(afterUnregister.length, 21)
+  assert.equal(afterUnregister.length, 24)
 })
 
 test('deleting a Bot lists the groups it leaves without an admin', () => {

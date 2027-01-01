@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -75,10 +75,10 @@ async function fixture(t, overrides = {}) {
 
 test('Flow registration requires a complete bundle and uninstall retains project files', async t => {
   const { dispatch, root, bundle, services } = await fixture(t)
-  assert.deepEqual(await dispatch('status'), { installed: false, state: 'uninstalled' })
-  assert.deepEqual(await dispatch('install'), { installed: false, state: 'error', error: 'runtime' })
+  assert.deepEqual(await dispatch('status'), { installed: false, enabled: false, state: 'uninstalled' })
+  assert.deepEqual(await dispatch('install'), { installed: false, enabled: false, state: 'error', error: 'runtime' })
   await bundle()
-  assert.deepEqual(await dispatch('install'), { installed: true, state: 'stopped' })
+  assert.deepEqual(await dispatch('install'), { installed: true, enabled: true, state: 'stopped' })
   assert.equal(services.length, 0)
   const project = join(root, 'data', 'canvas.json')
   await writeFile(project, '{}')
@@ -337,6 +337,30 @@ test('a late Flow startup cannot cover the next tool, and a crashed view can reo
   assert.equal((await dispatch('show', rect)).state, 'running')
   assert.equal(created.length, 2)
   assert.equal(services.length, 1)
+})
+
+test('disabling Flow aborts an in-flight open and drops queued placement requests', async t => {
+  const started = Promise.withResolvers()
+  let launches = 0
+  const { bundle, dispatch, created } = await fixture(t, {
+    async launch(_root, _runtime, signal) {
+      launches++
+      started.resolve()
+      await once(signal, 'abort')
+      signal.throwIfAborted()
+    },
+  })
+  await bundle()
+  await dispatch('install')
+  const opening = dispatch('show', rect)
+  await started.promise
+  const earlier = dispatch('show', rect)
+  const disabling = dispatch('disable')
+  const later = dispatch('show', rect)
+  await Promise.all([opening, earlier, disabling, later])
+  assert.deepEqual(await dispatch('status'), { installed: true, enabled: false, state: 'disabled' })
+  assert.equal(launches, 1)
+  assert.equal(created.length, 0)
 })
 
 test('MoMo Flow native actions only reveal managed and chosen project paths while the plugin is visible', async t => {

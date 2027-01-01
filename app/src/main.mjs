@@ -19,6 +19,8 @@ import { createChatGPTSignIn } from './chatgpt-signin.mjs'
 import { applicationMenus, popupApplicationMenu } from './application-menu.mjs'
 import { createChatGPTRelay } from './chatgpt-relay.mjs'
 import { CHATGPT_METHODS, createChatGPTBridge } from './chatgpt-bridge.mjs'
+import { desktopFeed } from './distribution/desktop.mjs'
+import { createComponentBridge, loadDistribution } from './distribution/bridge.mjs'
 import { createFlowHost } from './momo-flow-host.mjs'
 import { createSayHandHost } from './sayhand-host.mjs'
 import { MOMO_ACCOUNT_ISSUER, createMoMoAccount } from './momo-account.mjs'
@@ -91,6 +93,7 @@ const IPC = {
   dataLocation: 'ds-bot:data-location', moveData: 'ds-bot:move-data', teamWorkspace: 'ds-bot:team-workspace',
   pluginPickSource: 'ds-bot:plugin-pick-source', workspacePickFolder: 'ds-bot:workspace-pick-folder',
   flow: 'ds-bot:flow', flowStatus: 'ds-bot:flow-status', flowOpenAccount: 'ds-bot:flow-open-account',
+  components: 'ds-bot:components', componentsStatus: 'ds-bot:components-status',
   sayHand: 'ds-bot:sayhand', sayHandStatus: 'ds-bot:sayhand-status',
   libraryPickFolders: 'ds-bot:library-pick-folders',
   ready: 'ds-bot:ready', handoffReady: 'ds-bot:handoff-ready', motion: 'ds-bot:motion', effects: 'ds-bot:effects',
@@ -230,6 +233,7 @@ const chatgptStartupDeferMs = () => {
 const chatgptGates = new WeakMap()
 let webFetch
 let flowHost
+let components
 let sayHandHost
 let proxyBridge
 let appFetch
@@ -796,7 +800,7 @@ function createChatGPTGate(child) {
 function stopHost() {
   stopping = true
   chatgptGates.get(host)?.cancel()
-  hostStop ??= Promise.allSettled([host?.stop(), flowHost?.close(), sayHandHost?.close()])
+  hostStop ??= Promise.allSettled([host?.stop(), flowHost?.close(), sayHandHost?.close(), components?.close()])
     .then(results => { for (const result of results) if (result.status === 'rejected') console.error(result.reason) })
     .finally(() => { stopped = true })
   return hostStop
@@ -1500,7 +1504,11 @@ function handleIpc(account) {
     mainHadRenderer = true
     clearRecoveryState?.()
     startWindow.ready(report)
-    if (!stopping && !sayHandHost && process.platform === 'win32') void getSayHandHost().resumeWake()
+    if (!stopping) {
+      void getComponents().recover().then(() => {
+        if (!stopping && !sayHandHost && process.platform === 'win32') return getSayHandHost().resumeWake()
+      }).catch(() => console.warn('MoMo: could not restore component tasks.'))
+    }
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
       botViews?.setWindowHidden(false)
     }
@@ -1559,41 +1567,43 @@ function handleIpc(account) {
     assertWindow(event)
     return fixed ? false : moveData(typeof workspace === 'string' && isAbsolute(workspace) ? workspace : places.workspace)
   })
+  function getComponents() {
+    components ??= createComponentBridge({
+      app, here, config: loadDistribution(app, here),
+      profile: momoAccountShellData(app.getPath('userData'), cloudIdentity),
+      channel: () => readUpdatePrefs(updatePrefsFile(), app.getVersion()).channel,
+      fetch: routedUpdateFetch, go: getSayHandHost, flow: getFlowHost,
+      openPath: path => electronShell.openPath(path),
+      onChange: state => sendToMainFrame(mainWindow?.webContents, IPC.componentsStatus, state),
+    })
+    return components
+  }
+  ipcMain.handle(IPC.components, (event, id, action) => {
+    assertWindow(event)
+    if (stopping) throw new Error('MoMo is closing.')
+    return getComponents().dispatch(id, action)
+  })
   function getSayHandHost() {
     sayHandHost ??= createSayHandHost({
       // Keep the native release separate from the previous MoMo relay profile.
       root: join(momoAccountShellData(app.getPath('userData'), cloudIdentity), 'sayhand', 'native'),
-      runtime: app.isPackaged ? join(process.resourcesPath, 'sayhand') : join(here, '..', 'build', 'sayhand-x64'),
-      prepare: app.isPackaged ? undefined : async signal => {
-        const { runProcess } = await import('./owned-process.mjs')
-        const cwd = join(here, '..')
-        await runProcess('node', [join(cwd, 'scripts', 'prepare-sayhand.mjs')], {
-          cwd, env: process.env, signal, timeout: 1_800_000, label: 'MoMo Go build',
-        })
-      },
+      component: getComponents().get('momo-go'),
       window: () => mainWindow,
       onStatus: state => sendToMainFrame(mainWindow?.webContents, IPC.sayHandStatus, state),
     })
     return sayHandHost
   }
-  ipcMain.handle(IPC.sayHand, (event, action, payload) => {
+  ipcMain.handle(IPC.sayHand, async (event, action, payload) => {
     assertWindow(event)
     if (stopping) throw new Error('MoMo is closing.')
+    await getComponents().ready
     return getSayHandHost().dispatch(action, payload)
   })
-  ipcMain.handle(IPC.flow, (event, action, rect) => {
-    assertWindow(event)
-    if (stopping) throw new Error('MoMo is closing.')
+  function getFlowHost() {
     flowHost ??= createFlowHost({
       root: join(momoAccountShellData(app.getPath('userData'), cloudIdentity), 'momo-flow'),
-      runtime: app.isPackaged ? join(process.resourcesPath, 'momo-flow') : join(here, '..', 'build', 'momo-flow'),
-      prepare: app.isPackaged ? undefined : async signal => {
-        const { runProcess } = await import('./owned-process.mjs')
-        const cwd = join(here, '..')
-        await runProcess('node', [join(cwd, 'scripts', 'prepare-momo-flow.mjs')], {
-          cwd, env: process.env, signal, timeout: 1_800_000, label: 'MoMo Flow build',
-        })
-      },
+      component: getComponents().get('momo-flow'),
+      distributionOrigin: loadDistribution(app, here).origin,
       window: () => mainWindow,
       WebContentsView,
       partition: 'persist:momo-flow-' + (momoAccountKey(cloudIdentity) ?? 'local'),
@@ -1617,7 +1627,13 @@ function handleIpc(account) {
         return applySessionProxy(storage)
       },
     })
-    return flowHost.dispatch(action, rect)
+    return flowHost
+  }
+  ipcMain.handle(IPC.flow, async (event, action, rect) => {
+    assertWindow(event)
+    if (stopping) throw new Error('MoMo is closing.')
+    await getComponents().ready
+    return getFlowHost().dispatch(action, rect)
   })
   ipcMain.handle(IPC.applicationMenu, (event, id, rect) => {
     assertWindow(event)
@@ -2418,10 +2434,17 @@ const updatePrefsFile = () => join(app.getPath('userData'), 'update-prefs.json')
 // translocated macOS installs and Linux debs ask to download the new version. Throwaway runs
 // check only a given feed and never ask.
 function startUpdates() {
-  const feed = process.env.DS_BOT_UPDATE_URL || undefined
   const throwaway = Boolean(process.env.DS_BOT_HOME)
-  if (!app.isPackaged || (throwaway && feed === undefined)) return undefined
+  const override = throwaway ? process.env.DS_BOT_UPDATE_URL : undefined
+  if (!app.isPackaged || (throwaway && !override)) return undefined
   const currentVersion = app.getVersion()
+  const config = loadDistribution(app, here)
+  const distribution = override ? undefined : desktopFeed({
+    config, current: currentVersion, fetch: routedUpdateFetch, appImage: process.env.APPIMAGE !== undefined,
+  })
+  const feed = override ?? distribution.url
+  const fetchReleases = distribution?.releases ?? routedUpdateFetch
+  if (distribution) RELEASE_PAGE = config.origin + '/#download'
   const { autoUpdate, channel } = readUpdatePrefs(updatePrefsFile(), currentVersion)
   const beforeInstallUpdate = () => {
     shell.beginQuit()
@@ -2460,7 +2483,7 @@ function startUpdates() {
         appPath: bundle.appPath,
         stagingRoot: join(app.getPath('userData'), 'mac-updates'),
         logFile: join(app.getPath('userData'), 'logs', 'mac-updater.log'),
-        fetch: routedUpdateFetch,
+        fetch: fetchReleases,
         channel,
         quit: () => { app.quit() },
         onWillQuit: (fn) => { app.once('will-quit', fn) },
@@ -2483,7 +2506,7 @@ function startUpdates() {
     }
     console.log(`MoMo bot: macOS in-place update unavailable (${bundle.reason}); falling back to release page`)
     return watchReleases({
-      current: currentVersion, arch: process.arch, channel, feed, fetch: routedUpdateFetch, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
+      current: currentVersion, arch: process.arch, channel, feed, fetch: fetchReleases, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
     })
   }
   // electron-updater's Linux updater works only from inside an AppImage (APPIMAGE is set there);
@@ -2492,11 +2515,18 @@ function startUpdates() {
   if (process.platform === 'linux' && process.env.APPIMAGE === undefined) {
     const debArch = { x64: 'amd64', arm64: 'arm64' }[process.arch] ?? process.arch
     return watchReleases({
-      current: currentVersion, arch: process.arch, channel, feed, fetch: routedUpdateFetch, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
+      current: currentVersion, arch: process.arch, channel, feed, fetch: fetchReleases, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => downloadPrompt.prompt(version, info), open: url => electronShell.openExternal(url),
       asset: version => `MoMo-Bot-${version}-linux-${debArch}.deb`,
     })
   }
   if (process.platform === 'win32' || process.platform === 'linux') {
+    if (distribution) {
+      electronUpdater.autoUpdater.disableDifferentialDownload = true
+      const updaterSession = session.fromPartition?.('electron-updater', { cache: false })
+      updaterSession?.webRequest?.onBeforeRequest((details, respond) => {
+        respond({ cancel: !distribution.permits(details.url) })
+      })
+    }
     if (!updaterLoginBound && typeof electronUpdater?.autoUpdater?.on === 'function') {
       updaterLoginBound = true
       // A challenge nobody answers is refused, so the check fails instead of waiting forever.
@@ -2511,7 +2541,7 @@ function startUpdates() {
     // The update ends the app: the window closes for good, and the Host stops before the
     // installer replaces its files.
     return watchUpdates({
-      updater: electronUpdater.autoUpdater, current: currentVersion, channel, feed, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
+      updater: electronUpdater.autoUpdater, current: currentVersion, channel, feed: override ?? config.origin + '/', distribution, autoUpdate, locale: updateLocale, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
       createCancellationToken: typeof electronUpdater?.CancellationToken === 'function' ? () => new electronUpdater.CancellationToken() : undefined,
       beforeInstall: beforeInstallUpdate,
       onBeforeRollbackInstall: beforeRollbackInstall,

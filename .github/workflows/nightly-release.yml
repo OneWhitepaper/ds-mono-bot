@@ -18,6 +18,12 @@ on:
         type: boolean
         default: false
 
+env:
+  MOMO_DISTRIBUTION_ORIGIN: ${{ vars.MOMO_DISTRIBUTION_ORIGIN }}
+  MOMO_DISTRIBUTION_PUBLIC_KEY: ${{ vars.MOMO_DISTRIBUTION_PUBLIC_KEY }}
+  MOMO_DISTRIBUTION_RELEASE: '1'
+  MOMO_DISTRIBUTION_CHANNEL: nightly
+
 permissions:
   contents: read
 
@@ -50,6 +56,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
+      - name: Require the release origin and verification key
+        env:
+          ENABLED: ${{ vars.MOMO_DISTRIBUTION_ENABLED }}
+        run: |
+          test "$ENABLED" = true
+          test -n "$MOMO_DISTRIBUTION_PUBLIC_KEY"
       - name: Detect new dev commits and build Release Readiness report
         id: plan
         env:
@@ -295,6 +307,18 @@ jobs:
       - run: npm run dist
         env:
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '1'
+      - name: Stage verified components and desktop installers
+        if: vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        run: node scripts/distribution.mjs stage
+      - name: Upload distribution payload
+        if: vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: distribution-package-windows
+          path: app/.build/publish/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
       - run: node scripts/check-packed.mjs
       - name: Upload Windows nightly artifact
         uses: actions/upload-artifact@v4
@@ -354,6 +378,18 @@ jobs:
       - run: npm run dist
         env:
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
+      - name: Stage verified components and desktop installers
+        if: vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        run: node scripts/distribution.mjs stage
+      - name: Upload distribution payload
+        if: vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: distribution-package-macos-arm64
+          path: app/.build/publish/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
       - run: node scripts/check-packed.mjs
       - name: Upload macOS arm64 nightly artifact
         uses: actions/upload-artifact@v4
@@ -411,6 +447,18 @@ jobs:
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
+      - name: Stage verified components and desktop installers
+        if: vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        run: node scripts/distribution.mjs stage
+      - name: Upload distribution payload
+        if: vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: distribution-package-linux
+          path: app/.build/publish/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
       - name: Check packaged Linux app
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -615,3 +663,10 @@ jobs:
           fi
           node app/scripts/release-upload.mjs nightly "$RUNNER_TEMP"/upload/*
           cat "$notes" >> "$GITHUB_STEP_SUMMARY"
+
+  distribution:
+    needs: [check, publish-nightly]
+    if: vars.MOMO_DISTRIBUTION_ENABLED == 'true'
+    uses: ./.github/workflows/distribution.yml
+    with:
+      revision: ${{ needs.check.outputs.sha }}

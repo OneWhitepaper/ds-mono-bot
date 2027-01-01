@@ -1287,43 +1287,6 @@ export function install(rt) {
     }
   }
 
-  // Capture a cold list summary (`agentAvailable: false, running: false`) right
-  // before disposing a non-archived Session so re-emitting `api-session/added`
-  // immediately restores the row and its projections after DSH's `session/disposed`
-  // -> `api-session/removed` broadcast.
-  function buildColdSummary(session) {
-    if (session === undefined || session === null) return undefined
-    const header = session.header
-    if (!header) return undefined
-    let metadata
-    let projections
-    try {
-      metadata = service('sessionQuery')?.getListMetadata?.(session)
-      const registry = service('sessionProjections')
-      const keys = registry?.summaryKeys?.()
-      const snapshot = keys && registry.getProjections?.(session, keys)
-      if (snapshot?.values && Object.keys(snapshot.values).length > 0) {
-        projections = { kind: 'sequenced', asOfSeq: snapshot.asOfSeq, values: snapshot.values }
-      }
-    } catch (error) {
-      rt.warn?.('ds-bot: list hints unavailable for %s: %s', session.id, error)
-    }
-    return {
-      sessionId: session.id,
-      updatedAt: Math.max(header.createdAt ?? Date.now(), metadata?.lastPromptAt ?? 0),
-      agentAvailable: false,
-      formatStatus: 'current',
-      running: false,
-      blank: metadata?.blank ?? false,
-      ...(projections === undefined ? {} : { projections }),
-      ...(header.cwd !== undefined ? { cwd: header.cwd } : {}),
-      ...(header.createdAt !== undefined ? { createdAt: header.createdAt } : {}),
-      ...(header.origin !== undefined ? { origin: header.origin } : {}),
-      ...(header.parentSession !== undefined ? { parentSessionId: header.parentSession } : {}),
-      ...(header.delegationDepth !== undefined ? { delegationDepth: header.delegationDepth } : {}),
-    }
-  }
-
   function canDisposeSync(sessionId, handle, { archived, force, allowFollowed, graceMs }) {
     if (stopped || owned.get(sessionId) !== handle) return false
     if (disposing.has(sessionId) || resuming.has(sessionId) || cancelling.has(sessionId) || (leases.get(sessionId) ?? 0) > 0) return false
@@ -1339,8 +1302,7 @@ export function install(rt) {
     }
     if (isSessionBusySync(sessionId, handle.agent)) return false
     // Actively viewed UI sessions stay warm even under `forceIds` unless explicitly
-    // overridden (`allowFollowed: true`), preventing `api-session/removed` from
-    // locking a resident client Session instance.
+    // overridden (`allowFollowed: true`), keeping the viewer's live event stream open.
     if (!allowFollowed && (activeFollowers.get(sessionId) ?? 0) > 0) return false
     if (!force && Date.now() - (lastActiveAt.get(sessionId) ?? 0) < graceMs) return false
     // Respect a warm local-agent CLI session's bounded idle keepalive (45m) during
@@ -1376,8 +1338,6 @@ export function install(rt) {
       if (!canDisposeSync(sessionId, handle, opts)) return false
     }
 
-    const coldSummary = archived ? undefined : buildColdSummary(handle.agent.session)
-
     // Remove from `owned` and publish `disposing` synchronously IMMEDIATELY before
     // calling `handle.dispose()` with zero intervening awaits, so any concurrent
     // `resolveAgent(sessionId)` awaits teardown completion instead of racing.
@@ -1402,12 +1362,6 @@ export function install(rt) {
         // before marking disposal finished and clearing `disposing`.
         await rt.awaitSessionRelease?.(sessionId)
         unloadedCount += 1
-        if (!archived && coldSummary !== undefined && !stopped
-          && ownerAgents()?.get?.(sessionId) === undefined
-          && service('sessions')?.get?.(sessionId) === undefined) {
-          const emitter = rootOf(ctx) ?? ctx
-          emitter?.emit?.('api-session/added', coldSummary)
-        }
         return true
       } catch (error) {
         rt.warn?.('ds-bot: unloading Session %s failed: %s', sessionId, error)

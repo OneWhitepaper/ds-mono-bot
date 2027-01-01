@@ -270,7 +270,8 @@ export const SEND_CONFIRM_CLAIM_WAIT_MS = 5_000
 const SAFE_SEND_CONFIRM_ERROR_CODES = new Set([
   'EIO', 'ENOSPC', 'EACCES', 'EPERM', 'EBUSY', 'ENOENT', 'ENOTDIR', 'EISDIR',
   'EMFILE', 'ENFILE', 'EROFS', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ERR_FS_FILE_TOO_LARGE',
-  'AbortError', 'TimeoutError', 'TypeError', 'RangeError', 'SyntaxError', 'Error', 'INACTIVE_EFFECT',
+  'AbortError', 'TimeoutError', 'TypeError', 'RangeError', 'SyntaxError', 'Error',
+  'INACTIVE_EFFECT', 'NOT_LIVE', 'DISPOSED',
   'bot/unavailable', 'bot/stale', 'bot/invalid', 'bot/refused',
 ])
 export const safeSendConfirmErrorCode = (errorOrCode) => {

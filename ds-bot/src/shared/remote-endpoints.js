@@ -63,6 +63,7 @@ export const TEAM_ENDPOINTS = new Set([
 
 // Exact endpoints that belong to the computer even though their names carry no prefix.
 export const COMPUTER_ONLY_ENDPOINTS = new Set([
+  'agent-delete',
   'agent-message-edit',
   'agent-session-pin',
   'agent-session-unread',

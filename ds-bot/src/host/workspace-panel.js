@@ -1,7 +1,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { canvasAssets, canvasPage, verifyCanvasHandle } from './canvas-assets.js'
 import { output } from './tools.js'
-// Workspace right-panel backend for the desktop app: read-only workspace file tree,
+// Workspace right-panel backend for the desktop app: workspace file tree and text editing,
 // multi-format file preview (Markdown, code, text, CSV/TSV tables, images, audio/video,
 // PDF, HTML, and Office via libreoffice-kit), turn change diffs (`workspace-changes` via
 // `ctx.workspaceChanges`), and interactive local terminals (`ctx.subprocess.spawnTerminal`
@@ -9,6 +9,7 @@ import { output } from './tools.js'
 // Computer-local only: phone and remote links refuse `workspace-*` and `terminal-*`
 // (phone.js, remote.js), and terminal output rides local SSE only (`publishLocalFeed`).
 import { spawn } from 'node:child_process'
+import { isUtf8 } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { constants as fsConstants, watch as fsWatch } from 'node:fs'
 import { access, lstat, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, statfs, writeFile } from 'node:fs/promises'
@@ -3254,8 +3255,20 @@ export function install(rt, hooks = {}) {
     const hasExpectedRoot = typeof body.expectedRoot === 'string' && body.expectedRoot !== ''
     const hasExplicitRoot = requestedRoot !== '' || hasExpectedRoot
     if (name === 'read' && body.check === true && !hasExplicitRoot) body = { ...body, path: await recordedPath(sessionId, body.path) }
-    const targetHint = (name === 'read' || name === 'open') && typeof body.path === 'string' ? body.path : ''
+    const editing = name === 'edit'
+    const targetHint = (name === 'read' || name === 'open' || editing) && typeof body.path === 'string' ? body.path : ''
     const allowOutside = canAccessOutsideWorkspace(meta)
+    const fs = ctx.get?.('fs')
+    const canEdit = () => {
+      if (!allowOutside || rt.readOnly?.() !== undefined || typeof fs?.writeBytes !== 'function') return false
+      if (ctx.workspaceRegistry?.archivedSessionIds?.includes?.(sessionId)) return false
+      const scope = resolveSessionScope(sessionId)
+      return scope.botId !== undefined || scope.roomId !== undefined || ctx.sessions?.get?.(sessionId) !== undefined
+    }
+    if (editing && !canEdit()) throw refused('Workspace editing is unavailable for this session')
+    if (editing && (!targetHint || !requestedRoot || !hasExpectedRoot || body.canvasEntry !== undefined)) {
+      throw invalid('A file in the current workspace is required')
+    }
     const allowMissingPrimaryOutside = allowOutside
       && (name === 'read' || (name === 'open' && body.action !== 'open'))
       && !hasExplicitRoot
@@ -3292,6 +3305,62 @@ export function install(rt, hooks = {}) {
 
     const allowedRoots = roots.map(entry => entry.path)
     const verifiedSelf = verifiedSelfFor(sessionId)
+
+    if (editing) {
+      const stale = () => Object.assign(new Error('The file changed on disk. Cancel editing and reload it before saving again.'), { code: 'bot/stale' })
+      const saving = body.text !== undefined
+      if (saving && (typeof body.text !== 'string' || !body.text.isWellFormed() || body.text.includes('\0')
+        || typeof body.baseVersion !== 'string' || body.baseVersion === '')) throw invalid('A UTF-8 draft and file version are required')
+      if (saving && Buffer.byteLength(body.text) > MAX_TEXT_BYTES) throw invalid('This file is too large to edit')
+      const { target, preOpened } = await resolveReadTarget(realRoot, targetHint, [realRoot], {
+        hasExplicitRoot: true, self: verifiedSelf, allowOutside: false,
+      })
+      if (preOpened?.isDirectory) {
+        await preOpened.handle?.close().catch(() => {})
+        throw invalid('Path is not a file')
+      }
+      const opened = await openVerifiedFile(target, { anchorRoots: [realRoot], self: verifiedSelf, base: realRoot, preOpened })
+      let fileTarget, version, baseText, bom
+      try {
+        const rootTarget = await fs.resolve(realRoot, { signal })
+        fileTarget = await fs.resolve(target, { signal })
+        if (!sameRootPath(fs.processPath(rootTarget), realRoot)
+          || !sameRootPath(fs.processPath(fileTarget), target) || !fs.contains(rootTarget, fileTarget)) {
+          throw refused('Path is outside the active workspace')
+        }
+        version = await fs.stat(fileTarget, signal)
+        if (version?.type !== 'file' || (saving && version.version !== body.baseVersion)) throw stale()
+        if (opened.size > MAX_TEXT_BYTES) throw invalid('This file is too large to edit')
+        const before = await opened.handle.stat({ bigint: true })
+        const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_TEXT_BYTES, 0, opened.size)
+        const after = await lstat(target, { bigint: true }).catch(() => null)
+        if (truncated || BigInt(bytes.length) !== before.size || !after?.isFile() || before.dev !== after.dev
+          || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs
+          || (await fs.stat(fileTarget, signal))?.version !== version.version) throw stale()
+        if (bytes.includes(0) || sniffFileSignature(bytes)) throw invalid('Only UTF-8 text files can be edited')
+        try { baseText = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch {
+          throw invalid('Only UTF-8 text files can be edited')
+        }
+        bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+      } finally {
+        await opened.handle.close().catch(() => {})
+      }
+      if (!saving) return { text: baseText, version: version.version }
+      let text = body.text
+      if (baseText.includes('\r\n') && !/[\r\n]/.test(baseText.replaceAll('\r\n', ''))) text = text.replace(/\r?\n/g, '\r\n')
+      const bytes = Buffer.from(bom ? `\uFEFF${text}` : text)
+      if (bytes.length > MAX_TEXT_BYTES) throw invalid('This file is too large to edit')
+      if (!sameRootPath(await realpath(target).catch(() => ''), target)) throw stale()
+      try {
+        const result = await fs.writeBytes(fileTarget, bytes, {
+          createMode: 0o600, expected: { kind: 'replaceIfVersion', version: body.baseVersion },
+        }, signal)
+        return { version: result.version }
+      } catch (error) {
+        if (error?.code === 'FS_STALE_VERSION') throw stale()
+        throw error
+      }
+    }
 
     let canvasFile
     if (name === 'canvas' || (name === 'read' && body.canvasEntry !== undefined)) {
@@ -3977,6 +4046,10 @@ export function install(rt, hooks = {}) {
         const paging = { offset: rawOffset, nextOffset, totalBytes: fileSize, hasMore }
         const isNonUtf8 = Boolean(decoded.encoding && decoded.encoding !== 'utf-8')
         const encodingMeta = isNonUtf8 ? { encoding: decoded.encoding, downloadUrl: makeDownloadUrl() } : {}
+        if (!outsideWorkspace && !canvasFile && rawOffset === 0 && !truncated && !isNonUtf8
+          && canEdit() && isUtf8(rawBytes) && !rawBytes.includes(0)) {
+          encodingMeta.editable = true
+        }
         const text = decoded.text
         if (ext === '.svg') {
           const base64 = rawOffset === 0 && fileSize <= MAX_BINARY_BYTES && !truncated ? rawBytes.toString('base64') : null

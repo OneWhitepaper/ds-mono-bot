@@ -1729,6 +1729,21 @@ index e1409b1..de84518 100644
 +export const titleBarPlatform = isMobile ? undefined : "browser";
 
  // 返回窗口坐标中的标题栏高度，与指针坐标和 getBoundingClientRect 一致。
+diff --git a/apps/web/src/lib/appearance.ts b/apps/web/src/lib/appearance.ts
+--- a/apps/web/src/lib/appearance.ts
++++ b/apps/web/src/lib/appearance.ts
+@@ -1,4 +1,4 @@
+ import { ref, watchEffect, type Ref } from "vue";
+ import { normalizeLocale } from "@toonflow/i18n";
+-import { isMobile } from "@/lib/platform";
++import { actualPlatform, isMobile } from "@/lib/platform";
+ import { customPalette, themeStyle, themeVariables, type ThemeFile } from "@/lib/themeFile";
+@@ -6,4 +6,4 @@
+-export const defaultUiSettings = { theme: "dark", language: "system", primaryColor: "#409eff", fontScale: 100, desktopScale: 100, mobileScale: 75, radius: 8, startupAnimation: true };
++export const defaultUiSettings = { theme: actualPlatform.isLocalDesktop ? "system" : "dark", language: "system", primaryColor: "#409eff", fontScale: 100, desktopScale: 100, mobileScale: 75, radius: 8, startupAnimation: true };
+ export const interfaceScale = { min: 10, max: 300, step: 5 };
+ export const scaleField = isMobile ? "mobileScale" : "desktopScale";
+ export function needsScalePreview(value: number) {
 diff --git a/apps/web/src/lib/themeFile.ts b/apps/web/src/lib/themeFile.ts
 index a9842e1..332b805 100644
 --- a/apps/web/src/lib/themeFile.ts

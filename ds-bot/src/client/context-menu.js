@@ -486,10 +486,10 @@ function AgentMenu({ menu, roster, actions, leaving, sessions }) {
     const box = ref.current
     if (!box) return
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.offsetWidth - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.offsetHeight - 8)) })
-  }, [menu.x, menu.y, tick, sessions?.sessionPinAvailable, sessions?.sessionUnreadAvailable])
+  }, [menu.x, menu.y, tick, sessions?.sessionPinAvailable, sessions?.sessionUnreadAvailable, roster.agentSessionDeleteAvailable])
   const agent = roster.agentsById[menu.kind === 'agent' ? menu.id : menu.agentId]
   if (agent === undefined) return null
-  if (menu.kind === 'agent-session') return h(AgentSessionMenu, { menu, agent, actions, leaving, sessions, readOnly: Boolean(roster.readOnly), menuRef: ref, place })
+  if (menu.kind === 'agent-session') return h(AgentSessionMenu, { menu, agent, actions, leaving, sessions, readOnly: Boolean(roster.readOnly), canDelete: roster.agentSessionDeleteAvailable === true, menuRef: ref, place })
   const moveEntry = sectionMoveEntry(agent, roster, actions)
   const hasSectionSubmenu = Boolean(moveEntry && !Array.isArray(moveEntry))
   const groups = [
@@ -526,7 +526,7 @@ function AgentMenu({ menu, roster, actions, leaving, sessions }) {
     : mainMenu
 }
 
-function AgentSessionMenu({ menu, agent, actions, leaving, sessions, readOnly, menuRef, place }) {
+function AgentSessionMenu({ menu, agent, actions, leaving, sessions, readOnly, canDelete, menuRef, place }) {
   const session = sessions?.byId?.[menu.id]
   const appButton = useRef(null)
   const appMenu = useRef(null)
@@ -591,8 +591,8 @@ function AgentSessionMenu({ menu, agent, actions, leaving, sessions, readOnly, m
     try { void Promise.resolve(fn()).catch(error => actions.reportError?.(error, 'session-menu')) }
     catch (error) { actions.reportError?.(error, 'session-menu') }
   }
-  const item = (key, Icon, label, fn) => h('button', {
-    key, type: 'button', role: 'menuitem',
+  const item = (key, Icon, label, fn, danger = false) => h('button', {
+    key, type: 'button', role: 'menuitem', className: danger ? 'bt-danger' : undefined,
     onPointerEnter: () => setAppsOpen(false),
     onFocus: () => setAppsOpen(false),
     onClick: () => run(fn),
@@ -637,7 +637,11 @@ function AgentSessionMenu({ menu, agent, actions, leaving, sessions, readOnly, m
           if (event.key === 'ArrowRight') { event.preventDefault(); openApps(true) }
         },
       }, h(OpenExternalIcon), h('span', { className: 'bt-menu-label' }, t('Open in app')), h(ChevronRightIcon)) : null,
-      !readOnly ? [separator('archive'), item('archive', ArchiveIcon, t('Archive'), () => actions.archiveAgentSession(agent.id, menu.id))] : null),
+      !readOnly ? [
+        separator('archive'),
+        item('archive', ArchiveIcon, t('Archive'), () => actions.archiveAgentSession(agent.id, menu.id)),
+        canDelete && menu.onConfirmDelete ? item('delete', TrashIcon, t('Delete permanently'), menu.onConfirmDelete, true) : null,
+      ] : null),
     h(PopoverMenu, { id: 'bt-session-app-menu', menuRef: appMenu, label: t('Open in app'), place: shownAppPlace, leaving: appLeaving || leaving, className: 'bt-session-menu' },
       appError ? [
         h('span', { key: 'error', className: 'bt-session-menu-note', role: 'status' }, t('Could not load apps')),

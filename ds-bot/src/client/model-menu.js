@@ -766,7 +766,7 @@ const modelDiscoveryError = picker => picker.modelError
   ? h('div', { className: 'bt-model-none bt-danger', role: 'status' }, t('Could not refresh models. Open the model list again to retry.')) : null
 
 const modelThinking = (picker, actions) => picker.hasEfforts
-  ? h(EffortBar, { key: picker.current, reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort, disabled: picker.disabled })
+  ? h(EffortBar, { key: picker.current ?? '', reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort, disabled: picker.disabled })
   : picker.configureEfforts ? h(ModelReasoningSetup, { key: picker.current, modelRef: picker.current, actions, disabled: picker.disabled || picker.roster.readOnly, onSaved: picker.configuredEfforts }) : null
 
 // The model picker. It opens as a menu under its trigger; `inline` opens it in the flow
@@ -779,7 +779,7 @@ export function ModelMenu(props) {
 
 // Compact chat pickers open the strength card before the configured-model list.
 function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = false, disabled = false, busy = false, align = 'right', onPick, onPickEffort, withEfforts = true, fallbackModel, localModels, unsetLabel, portalRef, openRef, allowEngineSwitch = false, onStageEngineSwitch, presets }) {
-  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(compact ? 280 : wide ? 260 : 240, align)
+  const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(compact ? 280 : wide ? 260 : 240, align, undefined, undefined, withEfforts ? 400 : undefined)
   const [view, setView] = useState('strength')
   const [selecting, setSelecting] = useState(false)
   const picker = useModelPicker({ bot, roster, actions, run, isOpen, onPick, onPickEffort, withEfforts, fallbackModel, localModels, allowEngineSwitch, presets, disabled: disabled || busy || selecting })
@@ -847,7 +847,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
     : picker.effortStatus === 'failed' ? 'Could not read thinking levels. Reopen the menu to retry.'
       : 'No adjustable thinking levels are listed for this route.')
   const strength = hasEfforts
-    ? h(EffortBar, { key: picker.current, reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort, card: true, modelName: picker.shown?.name, onOpenModels: openModels, disabled: picker.disabled })
+    ? h(EffortBar, { key: picker.current ?? '', reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort, card: true, modelName: picker.shown?.name, onOpenModels: openModels, disabled: picker.disabled })
     : h('div', { className: 'bt-strength-empty' },
       strengthHeading({ label: picker.configureEfforts ? t('Not configured') : t('Default'), modelName: picker.shown?.name, onOpenModels: openModels, resetDisabled: true, disabled: picker.disabled }),
       cloudNote ? h('p', { className: 'bt-strength-note', role: 'status' }, alternative ? `${cloudProtocol(picker.served)} · ${t(cloudNote)}` : t(cloudNote)) : null,

@@ -319,9 +319,10 @@ test('createRemoteService serves dsBot/call and dsBot/feed through real DSH Type
   }
 
   // Register through the same ctx.inject(['typertGateway'], ...) path `remote.install(rt)` uses.
-  const fork = await root.plugin((sub) => {
+  const fork = root.plugin((sub) => {
     installRemote({ ...rt, ctx: sub })
   })
+  await fork
   await tick()
 
   const gateway = root.typertGateway
@@ -690,7 +691,8 @@ test('plugin entry tracks late TypertGatewayService mount and disposal in hello'
   assert.equal(before.value.rpc, undefined)
 
   // Late mount of typertGateway registers dsBot Remote methods and turns `rpc` on.
-  const gwFork = await root.plugin(startGatewayHost)
+  const gwFork = root.plugin(startGatewayHost)
+  await gwFork
   for (let i = 0; i < 20 && !root.typertGateway?.claimsEndpoint('dsBot/call'); i += 1) await tick()
 
   assert.equal(root.typertGateway.claimsEndpoint('dsBot/call'), true)

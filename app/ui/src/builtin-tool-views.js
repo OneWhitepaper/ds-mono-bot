@@ -171,11 +171,20 @@ export function webSearchMetaFromMeta(meta) {
   const sources = []
   for (const src of meta.sources) {
     if (typeof src !== 'object' || src === null || typeof src.url !== 'string') return undefined
+    const image = src.image && typeof src.image === 'object' ? src.image : null
+    const thumbnail = [image?.thumbnailUrl, image?.url]
+      .map(safeWebHref)
+      .find(link => link?.href.startsWith('https:'))
     sources.push({
       url: src.url,
       ...(typeof src.title === 'string' && src.title !== '' ? { title: src.title } : {}),
       ...(typeof src.snippet === 'string' && src.snippet !== '' ? { snippet: src.snippet } : {}),
       ...(typeof src.publishedAt === 'string' && src.publishedAt !== '' ? { publishedAt: src.publishedAt } : {}),
+      ...(thumbnail ? { image: {
+        thumbnailUrl: thumbnail.href,
+        originUrl: safeWebHref(image.originUrl)?.href,
+        alt: typeof image.alt === 'string' ? image.alt : '',
+      } } : {}),
     })
   }
   return {
@@ -396,14 +405,15 @@ function ReadImageToolView({ block, cwd, phase, useDisclosure, openFile, loadIma
     () => (Array.isArray(block?.content) ? block.content.filter(item => item?.type === 'image' && item.attachment) : []),
     [block?.content],
   )
-  const disclosure = useDisclosure(imageBlocks.length > 0)
-  const autoOpened = useRef(imageBlocks.length > 0)
+  const autoOpen = !block?.parentCallId && imageBlocks.length > 0
+  const disclosure = useDisclosure(autoOpen)
+  const autoOpened = useRef(autoOpen)
   useEffect(() => {
-    if (!autoOpened.current && imageBlocks.length > 0) {
+    if (!autoOpened.current && autoOpen) {
       autoOpened.current = true
       disclosure.setExpanded(true)
     }
-  }, [imageBlocks.length, disclosure])
+  }, [autoOpen, disclosure])
   const isError = phase === 'result' && block?.isError === true
   const rawPath = (typeof block?.meta?.path === 'string' && block.meta.path !== '' ? block.meta.path : '') || readArgText(block, 'file_path', 'path')
   const displayPath = shortPath(rawPath, cwd)
@@ -897,6 +907,7 @@ function WebSearchToolView({ block, phase, useDisclosure }) {
   const isError = phase === 'result' && block?.isError === true
   const meta = useMemo(() => (phase === 'result' && !isError ? webSearchMetaFromMeta(block?.meta) : undefined), [phase, isError, block?.meta])
   const queries = readArgValue(block, 'queries')
+  const imageSearch = readArgValue(block, 'type') === 'image' || Boolean(readArgValue(block, 'image') || meta?.sources.some(src => src.image))
   const querySummary = Array.isArray(queries) && queries.length > 0
     ? compact(queries.filter(item => typeof item === 'string').join(', '))
     : compact(readArgText(block, 'query'))
@@ -911,7 +922,7 @@ function WebSearchToolView({ block, phase, useDisclosure }) {
 
   return h(ToolCardShell, {
     icon: GlobeIcon,
-    label: t('Web search'),
+    label: imageSearch ? t('Image search') : t('Web search'),
     summary: querySummary,
     badges,
     phase,
@@ -925,10 +936,14 @@ function WebSearchToolView({ block, phase, useDisclosure }) {
   meta?.answer ? h('div', { className: 'dsb-web-answer' }, meta.answer) : null,
   meta?.sources?.length > 0 ? h('div', { className: 'dsb-web-sources' },
     meta.sources.map((src, index) => {
-      const safe = safeWebHref(src.url)
+      const safe = safeWebHref(src.url) ?? safeWebHref(src.image?.originUrl)
       const head = h('span', { className: 'dsb-web-src-title' }, src.title || safe?.host || src.url)
       const host = safe ? h('span', { className: 'dsb-web-src-host' }, safe.host) : null
       return h('div', { key: index, className: 'dsb-web-src' },
+        src.image && index < 12 ? h('img', {
+          className: 'dsb-web-thumbnail', src: src.image.thumbnailUrl, alt: src.image.alt || src.title || '',
+          loading: 'lazy', referrerPolicy: 'no-referrer', onError: event => { event.currentTarget.hidden = true },
+        }) : null,
         safe
           ? h('a', { className: 'dsb-web-link', href: safe.href, target: '_blank', rel: 'noopener noreferrer' }, head, host)
           : h('div', { className: 'dsb-web-link' }, head),
@@ -1062,9 +1077,65 @@ function PresentToolView({ block, cwd, phase, useDisclosure, openFile, sessionId
     })) : null)
 }
 
-function RunCodeToolView({ block, phase, useDisclosure }) {
+const MAX_PROGRAM_THUMBNAILS = 3
+
+function programImagePreviews(block) {
+  const images = new Map()
+  function collect(calls) {
+    if (!Array.isArray(calls)) return
+    for (const call of calls) {
+      const name = call?.name || call?.call?.name
+      if ((call?.kind === 'tool-result' || call?.phase === 'result') && !call.isError) {
+        if (name === 'read_image' && Array.isArray(call.content)) {
+          for (const part of call.content) {
+            const attachment = part?.attachment
+            if (part?.type !== 'image' || typeof attachment?.attachmentId !== 'string' || !attachment.attachmentId) continue
+            const key = `attachment:${attachment.attachmentId}`
+            if (!images.has(key)) images.set(key, { key, attachment, label: attachment.name || readArgText(call, 'file_path', 'path') })
+          }
+        } else if (name === 'web_search') {
+          for (const source of webSearchMetaFromMeta(call.meta)?.sources ?? []) {
+            if (!source.image) continue
+            const { thumbnailUrl: url, originUrl, alt } = source.image
+            const key = `web:${url}`
+            if (!images.has(key)) images.set(key, { key, url, href: safeWebHref(originUrl ?? source.url)?.href, label: alt || source.title })
+          }
+        }
+      }
+      collect(call?.subCalls)
+    }
+  }
+  collect(block?.subCalls)
+  return [...images.values()]
+}
+
+function ProgramImageStrip({ images, loadImage, sessionId }) {
+  return h('div', { className: 'dsb-program-images' },
+    images.slice(0, MAX_PROGRAM_THUMBNAILS).map(image => {
+      if (image.attachment) {
+        return h(ToolImageThumb, {
+          key: image.key, attachment: image.attachment, alt: image.label, loadImage, sessionId, compact: true, showMeta: false,
+        })
+      }
+      const picture = h('img', {
+        src: image.url, alt: image.label || t('Image'), loading: 'lazy', decoding: 'async',
+        draggable: false, referrerPolicy: 'no-referrer', onError: event => { event.currentTarget.hidden = true },
+      })
+      return image.href
+        ? h('a', { key: image.key, href: image.href, target: '_blank', rel: 'noopener noreferrer' }, picture)
+        : h('span', { key: image.key }, picture)
+    }),
+    images.length > MAX_PROGRAM_THUMBNAILS ? h('span', { className: 'dsb-tool-pill' },
+      `+${images.length - MAX_PROGRAM_THUMBNAILS}`) : null)
+}
+
+function RunCodeToolView({ block, phase, useDisclosure, loadImage, sessionId }) {
   const disclosure = useDisclosure()
   const isError = phase === 'result' && block?.isError === true
+  const stopped = block?.meta?.stopped === true || block?.error?.code === 'interrupted'
+  const images = useMemo(() => (
+    disclosure.expanded || isError || stopped || phase === 'preparing' ? [] : programImagePreviews(block)
+  ), [block, disclosure.expanded, isError, stopped, phase])
   const description = readArgText(block, 'description')
   const code = readArgText(block, 'code', 'script')
   const firstLine = code.split('\n').map(line => line.trim()).find(line => line !== '' && !line.startsWith('//') && !line.startsWith('#')) ?? ''
@@ -1076,6 +1147,7 @@ function RunCodeToolView({ block, phase, useDisclosure }) {
     icon: CodeIcon,
     label: t('Run code'),
     summary: compact(description || firstLine),
+    headerAction: images.length > 0 ? h(ProgramImageStrip, { images, loadImage, sessionId }) : null,
     phase,
     isError,
     duration: formatToolDuration(block, phase),

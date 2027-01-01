@@ -85,7 +85,7 @@ const desktop = {
   },
   updater: {
     getLocalInfo: async () => localInfo,
-    // Plugin updates ship with the host application.
+    // The desktop component manager verifies and installs Flow updates.
     updateInfo: () => ({ version, hash: revision, updateAvailable: false, updateReady: false }),
     checkForUpdate: async () => ({}),
   },

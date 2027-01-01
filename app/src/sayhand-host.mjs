@@ -11,9 +11,9 @@ const supported = process.platform === 'win32' && process.arch === 'x64' && Numb
 
 // SayHand keeps mutable settings and prompts beside its executable. Replace only
 // release files, leaving the user's edits and SayHand's own migrations to it.
-async function provision(runtime, root, prepare, signal) {
+async function provision(runtime, root, prepare, signal, legacyExecutable) {
   if (prepare) await prepare(signal)
-  const executable = await sayHandExecutable(runtime)
+  const executable = legacyExecutable ?? await sayHandExecutable(runtime)
   if (!executable) throw new Error('Missing or invalid SayHand build manifest')
   const cwd = join(root, 'app')
   const home = join(root, 'profile')
@@ -43,7 +43,7 @@ function validBox(box) {
 }
 
 export function createSayHandHost({
-  root, runtime, prepare, window, onStatus,
+  root, runtime, prepare, component, window, onStatus,
   available = supported, otherInstance = hasSayHandInstance, nativeWindow = createSayHandWindow,
   install = provision, launch = ownedProcess,
 }) {
@@ -143,7 +143,9 @@ export function createSayHandHost({
     update('starting', background ? 'closed' : 'opening')
     try {
       if (otherInstance()) return update('error', 'closed', 'busy')
-      const { cwd, env } = await install(runtime, root, prepare, signal)
+      if (component) runtime = await component.ensure()
+      signal.throwIfAborted()
+      const { cwd, env } = await install(runtime, root, prepare, signal, component?.legacyExecutable?.(runtime))
       signal.throwIfAborted()
       if (otherInstance()) return update('error', 'closed', 'busy')
       const child = launch(join(cwd, 'sayhand.exe'), background ? ['--standby'] : [], { cwd, env, windowsHide: false })
@@ -155,14 +157,21 @@ export function createSayHandHost({
         if (Date.now() >= until) throw new Error('SayHand tray timeout')
         await delay(50, undefined, { signal })
       }
-      if (service !== child || signal.aborted) return
+      if (signal.aborted) return
+      if (service !== child) {
+        if (status.state === 'error') await component?.rollback()
+        return
+      }
+      await component?.confirm()
       if (!openOnStart) return update('running')
       update('running', 'opening')
       openSettings()
-    } catch {
+    } catch (error) {
       if (signal.aborted) return
+      if (['paused', 'cancelled'].includes(error.code)) return update('stopped')
       const failure = service ? 'startup' : 'runtime'
       await service?.stop()
+      if (failure === 'startup') await component?.rollback()
       update('error', 'closed', failure)
     }
   }
@@ -196,6 +205,7 @@ export function createSayHandHost({
 
   async function resumeWake() {
     if (!available || closed || status.state !== 'stopped') return
+    if (component?.status().removed) return
     try {
       const settings = await readFile(join(root, 'app', 'settings.toml'), 'utf8')
       const { parse } = await import('smol-toml')

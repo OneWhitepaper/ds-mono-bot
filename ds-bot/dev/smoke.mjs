@@ -327,14 +327,16 @@ await step('a background script keeps calling tools after run_code returns and n
 await step('a member\'s own chat does not read it', () => send(botNamed('Writer').id, '回忆 out'), (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Writer\'s own chat found it'))
 await step('a Bot outside the group does not read it', async () => {
   // A message sent before the new Bot's kickoff turn starts runs first, before its
-  // session has the memory tools; wait for the kickoff's model call to land.
-  const mark = mockLog().length
+  // session has the memory tools; wait for the greeting in this Bot's own chat.
   const outsider = await api('create-bot', { name: 'Outsider', role: 'Tester', instructions: 'Test.' })
   for (const deadline = Date.now() + STEP_TIMEOUT_MS; Date.now() < deadline; await sleep(200)) {
-    if (mockLog().slice(mark).some(entry => String(entry.first).includes('just created you'))) break
+    const page = await api('chat', { botId: outsider.id })
+    if (page.items.some(item => item.kind === 'bot')) {
+      await settle()
+      return send(outsider.id, '回忆 out')
+    }
   }
-  await settle()
-  return send(outsider.id, '回忆 out')
+  throw new Error('Outsider kickoff did not complete')
 }, (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Outsider found it'))
 await step('delete Outsider', () => api('delete-bot', { id: botNamed('Outsider').id }), () => expect(botNamed('Outsider') === undefined, 'Outsider still there'))
 
@@ -441,6 +443,8 @@ const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-smoke-fol
 const folderOf = sessionId => readdirSync(join(HOME, 'sessions')).find(dir => existsSync(join(HOME, 'sessions', dir, sessionId)))
 const coderParts = () => (botNamed('Coder').segments ?? []).length
 const partsBeforeFolder = coderParts()
+const initialCoder = botNamed('Coder')
+const teamFolder = folderOf(initialCoder.sessionId ?? initialCoder.id)
 await step('Coder works in a folder of its own', () => api('update-bot', { id: botNamed('Coder').id, workDir: project }), () => {
   const coder = botNamed('Coder')
   return expect(coder.workDir === project, `folder not saved (${coder.workDir})`)
@@ -451,7 +455,7 @@ await step('Coder answers from its folder', () => send(botNamed('Coder').id, '�
 await step('Coder goes back to the team workspace', () => api('update-bot', { id: botNamed('Coder').id, workDir: '' }), () => {
   const coder = botNamed('Coder')
   return expect(coder.workDir === undefined, 'folder not cleared')
-    ?? expect(folderOf(coder.sessionId)?.endsWith('-bot-workspace--'), `Coder's chat is under ${folderOf(coder.sessionId)}`)
+    ?? expect(teamFolder !== undefined && folderOf(coder.sessionId) === teamFolder, 'Coder did not return to its original workspace')
 })
 rmSync(project, { recursive: true, force: true })
 

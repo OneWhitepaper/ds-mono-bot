@@ -67,6 +67,14 @@ if (startPage !== undefined) {
     teamWorkspaceChanged: (path) => { ipcRenderer.send('ds-bot:team-workspace', String(path)) },
     applicationMenu: (id, rect) => ipcRenderer.invoke('ds-bot:application-menu', id, { x: rect.x, y: rect.y }),
     pickPluginSource: (kind) => ipcRenderer.invoke('ds-bot:plugin-pick-source', kind),
+    components: {
+      command: (id, action) => ipcRenderer.invoke('ds-bot:components', id, action),
+      onStatus(run) {
+        const handler = (_event, value) => run(value)
+        ipcRenderer.on('ds-bot:components-status', handler)
+        return () => ipcRenderer.removeListener('ds-bot:components-status', handler)
+      },
+    },
     sayHand: {
       status: () => ipcRenderer.invoke('ds-bot:sayhand', 'status'),
       start: () => ipcRenderer.invoke('ds-bot:sayhand', 'start'),
@@ -86,6 +94,8 @@ if (startPage !== undefined) {
       status: () => ipcRenderer.invoke('ds-bot:flow', 'status'),
       install: () => ipcRenderer.invoke('ds-bot:flow', 'install'),
       uninstall: () => ipcRenderer.invoke('ds-bot:flow', 'uninstall'),
+      enable: () => ipcRenderer.invoke('ds-bot:flow', 'enable'),
+      disable: () => ipcRenderer.invoke('ds-bot:flow', 'disable'),
       start: () => ipcRenderer.invoke('ds-bot:flow', 'start'),
       stop: () => ipcRenderer.invoke('ds-bot:flow', 'stop'),
       show: ({ x, y, width, height }) => ipcRenderer.invoke('ds-bot:flow', 'show', { x, y, width, height }),

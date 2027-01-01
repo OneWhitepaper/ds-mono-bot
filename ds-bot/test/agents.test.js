@@ -301,6 +301,77 @@ test('a read-only host ignores unrelated delete notices and refuses owned ones',
   assert.equal(rt.agentOf('s1')?.id, 'a1')
 })
 
+test('agent-delete delegates to Harness and keeps unrelated sessions and ordinary forks', async (t) => {
+  const { call, stop, home, ctx } = start({
+    ...TEAM,
+    agents: { a1: {
+      id: 'a1', name: 'MoMo agent', sessions: ['root', 'ordinary-fork'], createdAt: 1,
+      sideSessions: [{ id: 'side', parentSessionId: 'root', rootSessionId: 'root', origin: 'side', createdAt: 2 }],
+      conversationEdits: { root: { versions: [{ executionId: 'edit', parentExecutionId: 'root', beforeSeq: 0 }] } },
+    } },
+  })
+  t.after(stop)
+  const registry = ctx.workspaceRegistry
+  assert.equal((await call('state', {})).value.agentSessionDeleteAvailable, false)
+  assert.equal((await call('agent-delete', { agentId: 'a1', sessionId: 'root' })).ok, false)
+  const invoked = []
+  const resident = new Set(['root', 'side', 'subagent', 'edit', 'ordinary-fork', 'unowned', 'm1'])
+  registry.canDeleteSessions = true
+  registry.deleteSession = async id => {
+    invoked.push(id)
+    const sessionIds = id === 'root' ? [id, 'side', 'subagent'] : [id]
+    for (const member of sessionIds) assert.equal(resident.delete(member), true)
+    await ctx.emitAsync('workspace/session-deleted', { sessionIds })
+    return sessionIds
+  }
+  assert.equal((await call('state', {})).value.agentSessionDeleteAvailable, true)
+  for (const sessionId of ['m1', 'unowned', 'edit']) {
+    assert.equal((await call('agent-delete', { agentId: 'a1', sessionId })).ok, false)
+  }
+  assert.deepEqual(invoked, [])
+  const result = await call('agent-delete', { agentId: 'a1', sessionId: 'root' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.value.deletedSessionIds, ['edit', 'root', 'side', 'subagent'])
+  assert.deepEqual(invoked, ['edit', 'root'])
+  assert.deepEqual([...resident], ['ordinary-fork', 'unowned', 'm1'])
+  const agent = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).agents.a1
+  assert.deepEqual(agent.sessions, ['ordinary-fork'])
+  assert.deepEqual(agent.sideSessions, [])
+  assert.deepEqual(agent.conversationEdits, {})
+})
+
+test('native partial Agent deletion removes only the confirmed descendants and leaves a retry entry', async (t) => {
+  const { call, stop, ctx, rt } = start({
+    ...TEAM,
+    agents: { a1: {
+      id: 'a1', name: 'MoMo agent', sessions: ['root'], createdAt: 1,
+      sideSessions: ['removed-side', 'remaining-side'].map(id =>
+        ({ id, parentSessionId: 'root', rootSessionId: 'root', origin: 'side', createdAt: 2 })),
+    } },
+  })
+  t.after(stop)
+  await call('state', {})
+  ctx.workspaceRegistry.canDeleteSessions = true
+  ctx.workspaceRegistry.deleteSession = async id => {
+    if (id === 'root') {
+      // The real Harness emits the partial result without awaiting listeners.
+      void ctx.emitAsync('workspace/session-deleted', { sessionIds: ['removed-side', 'unowned'] })
+      throw new Error('another process owns the remaining side conversation')
+    }
+    assert.equal(id, 'remaining-side')
+    return [id]
+  }
+  assert.equal((await call('agent-delete', { agentId: 'a1', sessionId: 'root' })).ok, false)
+  const agent = (await call('state', {})).value.agents[0]
+  assert.deepEqual(agent.sessions, ['root'])
+  assert.deepEqual(agent.sideSessions.map(item => item.id), ['remaining-side'])
+  assert.equal(rt.agentOf('removed-side'), undefined)
+  const result = await call('agent-delete', { agentId: 'a1', sessionId: 'remaining-side' })
+  assert.deepEqual(result.value.deletedSessionIds, ['remaining-side'])
+  assert.deepEqual((await call('state', {})).value.agents[0].sessions, ['root'])
+  assert.deepEqual((await call('state', {})).value.agents[0].sideSessions, [])
+})
+
 test('agent-rename retitles an owned Session and refuses others', async (t) => {
   const { call, stop, renamed } = start(TEAM)
   t.after(stop)

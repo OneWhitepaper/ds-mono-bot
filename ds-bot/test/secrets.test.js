@@ -1418,12 +1418,12 @@ test('real Cordis ShellEnvRegistry resolves secrets after restart and reload acr
     })
     await fiber
     await new Promise(resolve => setImmediate(resolve))
-    return fiber
+    return { fiber }
   }
 
   let active = await mount()
   t.after(async () => {
-    await active?.dispose?.()
+    await active.fiber.dispose()
     await ctx.stop?.()
     rmSync(dshHome, { recursive: true, force: true })
   })
@@ -1442,7 +1442,7 @@ test('real Cordis ShellEnvRegistry resolves secrets after restart and reload acr
   }
 
   checkAll()
-  await active.dispose()
+  await active.fiber.dispose()
   active = await mount()
   checkAll()
 })

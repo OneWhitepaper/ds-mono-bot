@@ -381,6 +381,37 @@ const textOf = (node) => {
 }
 const plain = v => JSON.parse(JSON.stringify(v))
 const tick = () => new Promise(resolve => setImmediate(resolve))
+
+test('FilePreview preserves the workspace draft after a stale save and offers cancel', async () => {
+  const calls = []
+  const onEditFile = async draft => {
+    calls.push(draft)
+    if (draft) throw Object.assign(new Error('The file changed on disk'), { code: 'bot/stale' })
+    return { text: 'original\r\n', version: 'v1' }
+  }
+  const view = mount(FilePreview, {
+    file: { kind: 'text', name: 'note.txt', path: 'note.txt', text: 'original\r\n', editable: true },
+    requestedPath: 'note.txt', onEditFile,
+  })
+  const button = (tree, label) => all(tree, node => node.type === 'button' && textOf(node) === label)[0]
+  try {
+    await button(view.render(), 'Edit file').props.onClick()
+    const textarea = all(view.render(), node => node.type === 'textarea')[0]
+    assert.equal(textarea.props.value, 'original\n')
+    textarea.props.onChange({ currentTarget: { value: 'unsaved work\n' } })
+    await button(view.render(), 'Save').props.onClick()
+    let tree = view.render()
+    assert.equal(all(tree, node => node.type === 'textarea')[0].props.value, 'unsaved work\n')
+    assert.match(textOf(tree), /The file changed on disk/)
+    assert.deepEqual({ ...calls[1] }, { text: 'unsaved work\n', baseVersion: 'v1' })
+    button(tree, 'Cancel').props.onClick()
+    tree = view.render({ onEditFile: null })
+    assert.equal(button(tree, 'Edit file'), undefined)
+    assert.equal(all(tree, node => node.type === 'textarea').length, 0)
+  } finally {
+    view.unmount()
+  }
+})
 const openPreviewMore = (inst, tree, props) => {
   const moreBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'More')[0]
   assert.ok(moreBtn, 'FilePreview must render More popover button')

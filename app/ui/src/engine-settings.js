@@ -9,6 +9,7 @@ import { isBuiltInPreset, presetDisplayCopy, visiblePresets } from './agent-sess
 import { PluginUpdates } from './plugin-updates.js'
 import { SearchInput, SettingRow as EngineRow, SettingSection as EngineSection, Switch } from '../../../ds-bot/src/client/ui/controls.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
+import { DeleteAgentSessionDialog } from './delete-agent-session-dialog.js'
 export { NotificationsRow } from '../../../ds-bot/src/client/notifications.js'
 import { MAIN_LOOK } from '../../../ds-bot/src/client/characters.js'
 import { hostText, language, t } from '../../../ds-bot/src/client/i18n.js'
@@ -2110,6 +2111,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
             onChange: next => setField('web:searchProvider', next),
           }))) : null,
       showSearchApiFields ? h(Fragment, null,
+        h('p', { className: 'dsb-engine-field-wrap bt-muted' }, t('DeepSeek Search API also supports image search.')),
         h('div', { className: 'dsb-engine-field-wrap' },
           h(EngineRow, { label: t('Results per search') },
             h('div', { className: 'dsb-engine-inline' },
@@ -3541,7 +3543,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const activeLang = language()
   const mounted = useRef(true)
   const centerActive = center?.active ?? true
-  const flowEnabled = center?.flow?.installed === true
+  const flowInstalled = center?.flow?.installed === true
+  const flowEnabled = center?.flow?.enabled === true
   const scrollSelector = center ? '.dsb-plugin-center-scroll' : '.bt-settings-scroll'
   useEffect(() => {
     mounted.current = true
@@ -4282,7 +4285,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     return matches(title, description, bundle.name)
   }
   const visibleInstalled = installedBundles.filter(matchesBundle)
-  const visibleFlow = flowEnabled && matches(FLOW_NAME, FLOW_DESCRIPTION, flowText(FLOW_DESCRIPTION))
+  const visibleFlow = flowInstalled && matches(FLOW_NAME, FLOW_DESCRIPTION, flowText(FLOW_DESCRIPTION))
   const shownOptional = primaryOptional.length === 0
     ? moreOptional
     : [...primaryOptional, ...moreOptional.filter(bundle => showMoreOptional || search || bundle.name === requestedBundle)]
@@ -4888,6 +4891,7 @@ export function ArchivedSessionsPage({ readOnly = false, close, onRestoredSessio
   const [sessions, setSessions] = useState(() => archivedCache)
   const [loading, setLoading] = useState(() => archivedCache === null)
   const [busyId, setBusyId] = useState('')
+  const [deleting, setDeleting] = useState(null)
   const [error, setError] = useState('')
   const mounted = useRef(true)
   useEffect(() => {
@@ -4943,12 +4947,27 @@ export function ArchivedSessionsPage({ readOnly = false, close, onRestoredSessio
           label: entry.title || t('New session'),
           hint: [entry.updatedAt > 0 ? relativeShort(entry.updatedAt) : '', shortFolderName(entry.cwd)].filter(Boolean).join(' · ') || undefined,
         },
+        entry.deleteAgentId ? h('button', {
+          type: 'button', className: 'bt-soft bt-soft-sm bt-danger', disabled: Boolean(busyId) || readOnly,
+          onClick: () => setDeleting(entry),
+        }, t('Delete permanently')) : null,
         h('button', {
           type: 'button',
           className: 'bt-soft bt-soft-sm',
           disabled: Boolean(busyId) || readOnly,
           onClick: () => { void restore(entry.id) },
-        }, t('Restore'))))))
+        }, t('Restore'))))),
+    deleting ? h(DeleteAgentSessionDialog, {
+      sessionTitle: deleting.title || t('New session'), readOnly, close: () => setDeleting(null),
+      remove: async () => {
+        try {
+          await call('agent-delete', { sessionId: deleting.id, agentId: deleting.deleteAgentId })
+        } finally {
+          await load()
+          await onRestoredSession?.()
+        }
+      },
+    }) : null)
 }
 
 /**

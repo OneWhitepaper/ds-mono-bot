@@ -60,6 +60,41 @@ function sessionReadingService(ctx) {
   return typeof service?.mark === 'function' && typeof service.follow === 'function' ? service : undefined
 }
 
+const canDeleteSessions = ctx => ctx.workspaceRegistry?.canDeleteSessions === true
+  && typeof ctx.workspaceRegistry.deleteSession === 'function'
+
+function deletedSessionChanges(agent, deleted) {
+  const removedRoots = (agent.sessions ?? []).filter(id => deleted.has(id))
+  const edits = Object.entries(agent.conversationEdits ?? {})
+  const changes = {}
+  for (const [name, key] of [['sessions', id => id], ['retiredSessions', id => id],
+    ['sideSessions', item => item.id], ['retiredSideSessions', item => item.id]]) {
+    const list = agent[name]
+    if (list?.some(item => deleted.has(key(item)))) changes[name] = list.filter(item => !deleted.has(key(item)))
+  }
+  for (const [id, entry] of edits) {
+    const previous = entry.versions ?? []
+    const versions = previous.filter(item => !deleted.has(item.executionId))
+    const removePending = deleted.has(entry.pending?.executionId)
+    if (versions.length === previous.length && !removePending) continue
+    changes.conversationEdits ??= { ...agent.conversationEdits }
+    if (versions.length === 0 && (entry.pending === undefined || removePending)) {
+      delete changes.conversationEdits[id]
+    } else {
+      const { pending, ...rest } = entry
+      changes.conversationEdits[id] = { ...rest, versions, ...(removePending || !pending ? {} : { pending }) }
+    }
+  }
+  // Native deletion leaves ordinary forks alive. Keep surviving MoMo edit
+  // executions owned if a different caller removed just their logical root.
+  const survivingEdits = [...removedRoots, ...(agent.retiredSessions ?? []).filter(id => deleted.has(id))]
+    .filter(id => Object.hasOwn(changes.conversationEdits ?? agent.conversationEdits ?? {}, id))
+  if (survivingEdits.length > 0) {
+    changes.retiredSessions = [...(changes.retiredSessions ?? agent.retiredSessions ?? []), ...survivingEdits]
+  }
+  return changes
+}
+
 async function sessionReadingBaseline(service, signal) {
   const controller = new AbortController()
   const signals = [controller.signal, AbortSignal.timeout(5_000)]
@@ -385,6 +420,86 @@ export function install(rt) {
     })
   }
 
+  let reconcileTail = Promise.resolve()
+  const pendingDeletions = new Set()
+  function reconcileAgentDeletions(sessionIds) {
+    for (const id of sessionIds) {
+      if (typeof id === 'string' && id !== '') pendingDeletions.add(id)
+    }
+    const result = reconcileTail.then(async () => {
+      if (pendingDeletions.size === 0) return
+      await rt.load()
+      const confirmed = new Set(pendingDeletions)
+      const collect = () => Object.values(state.agents).flatMap(agent => {
+        const changes = deletedSessionChanges(agent, confirmed)
+        return Object.keys(changes).length === 0 ? [] : [[agent, changes]]
+      })
+      if (collect().length > 0) {
+        writeCheck()
+        await rt.save({
+          required: true,
+          stage() {
+            const changes = collect()
+            const restore = changes.map(([agent, fields]) =>
+              [agent, Object.fromEntries(Object.keys(fields).map(key => [key, agent[key]]))])
+            for (const [agent, fields] of changes) Object.assign(agent, fields)
+            return () => { for (const [agent, fields] of restore) Object.assign(agent, fields) }
+          },
+          commit() {
+            for (const [agent, fields] of collect()) Object.assign(agent, fields)
+          },
+        })
+      }
+      for (const id of confirmed) pendingDeletions.delete(id)
+    })
+    reconcileTail = result.catch(() => {})
+    return result
+  }
+
+  ctx.on('workspace/session-deleted', ({ sessionIds } = {}) => {
+    if (Array.isArray(sessionIds)) return reconcileAgentDeletions(sessionIds)
+  })
+
+  function deletionTarget(agent, sessionId) {
+    const roots = [...(agent.sessions ?? []), ...(agent.retiredSessions ?? [])]
+    if (roots.includes(sessionId)) return sessionId
+    const side = (agent.sideSessions ?? []).find(item => item.id === sessionId && item.origin === 'side')
+    if (side && agentOf(sessionId) === agent && roots.includes(side.rootSessionId ?? side.parentSessionId)) {
+      return side.rootSessionId ?? side.parentSessionId
+    }
+    throw new Error(`Session does not belong to ${MOMO_AGENT_NAME}`)
+  }
+
+  async function deleteAgentSession(agentId, sessionId) {
+    writeCheck()
+    const registry = ctx.workspaceRegistry
+    if (!canDeleteSessions(ctx)) throw new Error('Permanent session deletion is unavailable on this host')
+    const root = deletionTarget(record(agentId), sessionId)
+    return lockConversation(root, async () => {
+      writeCheck()
+      if (deletionTarget(record(agentId), sessionId) !== root) throw new Error('Conversation ownership changed')
+      const executions = sessionId === root ? conversationSessions(root).slice(0, -1).reverse() : []
+      const targets = [...executions, sessionId]
+      if (targets.some(id => rt.selfOf?.(id) !== undefined || rt.roomOf?.(id) !== undefined)) {
+        throw new Error('Only MoMo Agent conversations can be deleted here')
+      }
+      const deletedSessionIds = new Set()
+      try {
+        for (const id of targets) {
+          try {
+            for (const removed of await registry.deleteSession(id)) deletedSessionIds.add(removed)
+          } catch (error) {
+            if (!alreadyGone(error, id)) throw error
+            deletedSessionIds.add(id)
+          }
+        }
+      } finally {
+        await reconcileAgentDeletions(deletedSessionIds)
+      }
+      return { deletedSessionIds: [...deletedSessionIds] }
+    })
+  }
+
   // A permanent delete by another plugin leaves a reference whose Session can never
   // be opened or archived again. The session manager reports a completed physical
   // delete on its own event (not a dsh teardown signal: a plain close or unload is
@@ -539,9 +654,9 @@ export function install(rt) {
     for (const sessionId of archivedIds) rt.releaseSession?.(sessionId, { reason: 'agent-removed' })
   }
 
-  installAgentSideSessions(rt, { record, writeCheck, agentOf })
-
-  Object.assign(rt, { agentOf, agentExecutionOwner: id => executionOwners.get(id), agentScheduleOwnerOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, renameAgentSession, setAgentSessionPinned, setAgentSessionUnread, forkAgentSession, removeAgent })
+  const canDeleteAgentSessions = () => canDeleteSessions(ctx)
+  Object.assign(rt, { agentOf, agentExecutionOwner: id => executionOwners.get(id), agentScheduleOwnerOf, agentById, addAgent, createAgentSession, adoptAgentSession, archiveAgentSession, canDeleteAgentSessions, deleteAgentSession, renameAgentSession, setAgentSessionPinned, setAgentSessionUnread, forkAgentSession, removeAgent })
   const lockConversation = installAgentMessageEdits(rt, { agentOf, agentScheduleOwnerOf, agentById, writeCheck })
+  installAgentSideSessions(rt, { record, writeCheck, agentOf, lockConversation })
   installChatImport(rt, adoptImportedSessions)
 }

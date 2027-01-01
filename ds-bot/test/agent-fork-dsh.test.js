@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
 import { installAgentForks } from '../src/client/agent-fork.js'
 
 const clientStore = {
@@ -28,14 +29,12 @@ const idleStream = class { restart() {} start() {} async dispose() {} }
 const gateway = { RemoteJournalStream: idleStream, RemoteSnapshotStream: idleStream }
 const controller = registration.factory(name => {
   if (name === '@deepseek-ai/dsh-client-store') return clientStore
-  if (name === '@deepseek-ai/cordis') return { Context: { filter: Symbol('filter') } }
+  if (name === '@deepseek-ai/cordis') return { Context }
   if (name === '@deepseek-ai/dsh-api-gateway/client') return gateway
   throw new Error(`Unexpected client dependency: ${name}`)
 })
 
 test('the pinned DSH client fork captures the catalogued child and returns its bare id', async (t) => {
-  let sessions
-  const effects = []
   let request
   const remote = {
     $on() {},
@@ -44,15 +43,13 @@ test('the pinned DSH client fork captures the catalogued child and returns its b
       fork: async (value) => { request = value; return { ok: true, value: { sessionId: 'fork' } } },
     },
   }
-  const ctx = {
-    remote,
-    get: () => ({ generation: { getSnapshot: () => undefined, subscribe: () => () => {} } }),
-    effect: make => { const stop = make(); if (stop) effects.push(stop) },
-    reflect: { provide: (name, value) => { if (name === 'sessions') sessions = value } },
-    typert: { contexts: { registerClient() {} } },
-  }
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  ctx.provide('remote', remote)
+  ctx.provide('connection', { generation: clientStore.createSnapshotStore(undefined) })
+  ctx.provide('typert', { contexts: { registerClient() {} } })
   controller.apply(ctx)
-  t.after(async () => { for (const stop of effects.reverse()) await stop() })
+  const sessions = ctx.get('sessions')
   const owners = new Map([['source', 'agent']])
   const pending = new Map()
   const fix = installAgentForks({

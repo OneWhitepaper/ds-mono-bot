@@ -10,6 +10,7 @@ files:
   - assets/**
   # The LibreOffice engine goes beside the app instead (extraResources).
   - '!node_modules/@deepseek-ai/libreoffice-kit-*{,/**/*}'
+  - '!node_modules/sherpa-onnx-win-x64{,/**/*}'
 # The Host runs pnpm as a separate Node process to install plugins, and the Office payload's
 # plain Node runs the LibreOffice Kit CLI: both must be plain files outside the asar.
 asarUnpack:
@@ -65,6 +66,7 @@ extraResources:
 npmRebuild: false
 # So the binaries come from npm as it installed them; a build for another architecture stops.
 beforePack: ./scripts/before-pack.mjs
+afterAllArtifactBuild: ./scripts/distribution.mjs
 # Give MoMo bot's macOS executables their own Mach-O LC_UUID before signing so macOS NECP Local
 # Network rules never collide with other apps built on the same Electron version (#2485).
 afterPack: ./scripts/after-pack.mjs
@@ -83,8 +85,6 @@ win:
     - '!node_modules/@trycua{,/**/*}'
     - '!node_modules/@ubjs{,/**/*}'
   extraResources:
-    - from: build/sayhand-${arch}
-      to: sayhand
     - from: node_modules/@trycua
       to: node_modules/@trycua
     - from: node_modules/@ubjs
@@ -153,6 +153,5 @@ linux:
 # latest.yml beside the installer; the release workflow attaches both to the GitHub release,
 # so the build itself never publishes (--publish never).
 publish:
-  provider: github
-  owner: OneWhitepaper
-  repo: ds-mono-bot
+  provider: generic
+  url: https://download.agentera.com.cn/desktop/

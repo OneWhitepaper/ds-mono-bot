@@ -4,8 +4,15 @@ Copyright 2026 OneWhitepaper and the MoMo bot contributors
 MoMo bot incorporates the DS Bot development revision
 17c9aa7272376a38a46ef4443887caad5b429c84 (Apache-2.0), including the
 CLI, desktop, Bot, mobile, phone link and cloud account components.
+Further desktop, Bot and mobile compatibility changes adapt DS Bot v0.5.0
+and v0.5.1-alpha.2 (development source
+5a4c53848d1f9fcb07d8f46357bf9bf37bcb8839, Apache-2.0).
+Source: https://github.com/Fei-Craft/DS-Bot/releases/tag/v0.5.1-alpha.2
+
 Desktop engine presets derive from DeepSeek Harness dsh-v0.4.1-alpha.1
 (commit c66d0951286d8351e85186dc50d660ae2703ba4c, MIT).
+The desktop loads the public APIs of DeepSeek Harness dsh-v0.4.1-alpha.2
+(commit 361c7c02f1cdfd9afb63042cbbdf7f909d127754, MIT).
 
 This distribution derives from DS Bot (https://github.com/Fei-Craft/DS-Bot),
 Copyright 2026 Fei2411 and the DS Bot contributors, under Apache License 2.0.
@@ -96,6 +103,13 @@ model sheet for this distribution. Source copies are preserved in
 ds-bot/dev/assets/momo-cat-source.png and momo-cat-model-sheet.png. The generated
 artwork at ds-bot/src/shared/momo-cat-art.js separates the complete front-view
 body, eyes and overlapping tail from the supplied sheet for animation.
+
+MoMo companion artwork (bunny, bear and star)
+The repository owner supplied the three companions, generated from the MoMo cat
+for the MoMo website. Source copies are preserved in
+ds-bot/dev/assets/momo-bunny.webp, momo-bear.webp and momo-star.webp. The
+generated artwork at ds-bot/src/shared/momo-companions-art.js separates the
+body, eyes and mouth of each for animation.
 
 DS Bot
 Copyright 2026 Fei2411 and the DS Bot contributors

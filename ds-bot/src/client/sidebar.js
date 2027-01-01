@@ -2339,8 +2339,7 @@ function modeReturn(wide, actions, mode) {
   const label = mode === 'bot' ? t('Back to MoMo bot') : t('Back to MoMo agent')
   return h('button', { type: 'button', className: 'bt-return', 'aria-label': label, title: label, onClick: () => actions.setSurface(mode) },
     h(MoMoMark, { size: 20 }),
-    wide ? h('span', { className: 'bt-return-name' }, label) : null,
-    wide ? h('span', { className: 'bt-return-swap', 'aria-hidden': true }, h(SwitchIcon)) : null)
+    wide ? h('span', { className: 'bt-return-name' }, label) : null)
 }
 
 // Agent mode has none of the shell-group styles, so the return button carries its own.
@@ -2352,8 +2351,6 @@ export const RETURN_CSS = `
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
-.bt-return-swap svg{width:16px;height:16px}
 .bt-leftcol-foot .bt-return{min-width:0;--bt-return-fill:var(--bt-hover);--bt-return-fill-hover:var(--bt-active);color:var(--bt-ink)}
 .bt-leftcol-foot:not(.bt-leftcol-foot-rail) .bt-return{flex:1 1 auto}
 `

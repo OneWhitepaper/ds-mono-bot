@@ -41,6 +41,6 @@ export function NavigationRail({ agent, current, inboxCount, settingsOpen, actio
     h(Tool, { id: 'library', label: libraryText('Library'), icon: ArchiveIcon, current, onClick: onLibrary }),
     onFlow ? h(Tool, { id: FLOW_ID, label: FLOW_NAME, icon: FlowIcon, current, onClick: onFlow }) : null,
     h('div', { className: 'dsb-nav-settings', 'data-tool': 'settings', title: current === SAYHAND_ID ? settingsLabel : undefined },
-      h(AccountLauncher, { seat: false, settingsOpen, actions, side: true, label: settingsLabel }),
+      h(AccountLauncher, { seat: false, settingsOpen, actions: { ...actions, setSurface: undefined }, side: true, label: settingsLabel }),
       current !== SAYHAND_ID && h('span', { className: 'dsb-nav-tip', 'aria-hidden': true }, settingsLabel)))
 }

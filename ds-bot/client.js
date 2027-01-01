@@ -113841,8 +113841,7 @@ function modeReturn(wide, actions, mode) {
     "button",
     { type: "button", className: "bt-return", "aria-label": label, title: label, onClick: () => actions.setSurface(mode) },
     (0, import_react109.createElement)(MoMoMark, { size: 20 }),
-    wide ? (0, import_react109.createElement)("span", { className: "bt-return-name" }, label) : null,
-    wide ? (0, import_react109.createElement)("span", { className: "bt-return-swap", "aria-hidden": true }, (0, import_react109.createElement)(SwitchIcon)) : null
+    wide ? (0, import_react109.createElement)("span", { className: "bt-return-name" }, label) : null
   );
 }
 var RETURN_CSS = `
@@ -113853,8 +113852,6 @@ var RETURN_CSS = `
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
-.bt-return-swap svg{width:16px;height:16px}
 .bt-leftcol-foot .bt-return{min-width:0;--bt-return-fill:var(--bt-hover);--bt-return-fill-hover:var(--bt-active);color:var(--bt-ink)}
 .bt-leftcol-foot:not(.bt-leftcol-foot-rail) .bt-return{flex:1 1 auto}
 `;

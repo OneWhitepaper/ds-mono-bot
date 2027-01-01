@@ -31,6 +31,8 @@ const startLook = (bots) => {
   const free = COMPANION_SHAPES.filter(shape => !taken.has(shape))
   return randomLook({}, free.length > 0 ? free : undefined)
 }
+// The cursor waits in Name without scrolling to it, so the form opens on the characters.
+const focusInPlace = node => node?.focus({ preventScroll: true })
 
 // The new-Bot form: look, identity, workspace, then engine and model. Nothing exists until Create.
 // `inline` drops the pane's header for a form shown inside Settings.
@@ -149,7 +151,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h('label', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Name')),
           h('input', {
-            className: 'bt-input', autoFocus: !inline, value: name, placeholder: fallbackName, maxLength: 40, 'aria-label': t('Name'),
+            ref: inline ? undefined : focusInPlace, className: 'bt-input', value: name, placeholder: fallbackName, maxLength: 40, 'aria-label': t('Name'),
             onChange: event => setName(event.target.value),
             onKeyDown: createOnEnter,
           }),

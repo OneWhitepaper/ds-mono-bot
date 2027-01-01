@@ -119530,6 +119530,7 @@ var startLook = (bots) => {
   const free = COMPANION_SHAPES.filter((shape) => !taken.has(shape));
   return randomLook({}, free.length > 0 ? free : void 0);
 };
+var focusInPlace = (node) => node?.focus({ preventScroll: true });
 function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCreated, inline = false }) {
   const [look, setLook] = (0, import_react123.useState)(() => startLook(roster.bots));
   const [image2, setImage] = (0, import_react123.useState)(null);
@@ -119677,8 +119678,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
           { className: "bt-field" },
           (0, import_react123.createElement)("span", { className: "bt-field-label" }, t("Name")),
           (0, import_react123.createElement)("input", {
+            ref: inline ? void 0 : focusInPlace,
             className: "bt-input",
-            autoFocus: !inline,
             value: name,
             placeholder: fallbackName,
             maxLength: 40,

@@ -265,11 +265,21 @@ test('re-picking the current model keeps the selected thinking level on both mod
   assert.equal(modelMenuProps.bot.effort, undefined)
 })
 
-test('inline Settings subpage does not autoFocus Name below the avatar picker', () => {
+test('Name below the avatar picker takes the cursor without scrolling the picker away, and not at all in Settings', () => {
+  const nameProps = () => collect(n => n.type === 'input' && n.props['aria-label'] === 'Name')[0].props
   render({ models: MODELS }, { inline: true })
-  assert.equal(collect(n => n.type === 'input' && n.props['aria-label'] === 'Name')[0].props.autoFocus, false)
+  assert.equal(nameProps().autoFocus, undefined)
+  assert.equal(nameProps().ref, undefined)
   render({ models: MODELS }, { inline: false })
-  assert.equal(collect(n => n.type === 'input' && n.props['aria-label'] === 'Name')[0].props.autoFocus, true)
+  // autoFocus would scroll to the field, past the characters in a window of the default size.
+  assert.equal(nameProps().autoFocus, undefined)
+  const focused = []
+  nameProps().ref({ focus: options => focused.push(options) })
+  assert.deepEqual(focused.map(options => ({ ...options })), [{ preventScroll: true }])
+  // The same function on every render: a new one would take the cursor back after each letter.
+  const ref = nameProps().ref
+  rerender()
+  assert.equal(nameProps().ref, ref)
 })
 
 test('the Settings form shows Label, Instructions, and Working folder directly without helper notes and sends them on Create', async () => {

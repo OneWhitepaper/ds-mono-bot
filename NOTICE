@@ -13,9 +13,9 @@ MoMo bot branding, original double-arch mark, distribution identity, service
 isolation and related changes were added by this distribution. Original
 copyrights and the third-party notices below are retained.
 
-MoMo Flow adapts the Toonflow-app v2.1.0 web app and server,
+MoMo Flow adapts the Toonflow-app v2.2.0 web app and server,
 Copyright (c) 2026 HBAI-Ltd, under the MIT License.
-Source: https://github.com/HBAI-Ltd/Toonflow-app/tree/51faf98863adbcdfce8058bd8cf01cc772f4f53f
+Source: https://github.com/HBAI-Ltd/Toonflow-app/tree/0f38ac1230179ee64445e81625e397d17d1a36b8
 MoMo supplies original branding, account integration, interface and provider
 changes, desktop hosting and process isolation. The original Toonflow name
 and artwork in the upstream source archive belong to HBAI-Ltd.

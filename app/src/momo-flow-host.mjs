@@ -16,7 +16,19 @@ const executable = process.platform === 'win32' ? 'bun.exe' : 'bun'
 const preload = fileURLToPath(new URL('./momo-flow-preload.cjs', import.meta.url))
 const entry = 'build/server/momo-host.js'
 const required = [executable, entry, 'upstream.json', 'build/web/index.html', 'build/tools', 'build/nodes', 'build/ext',
-  'build/mcp/stdio.js', 'build/skills', 'build/multiTenant/installed.json']
+  'build/panel', 'build/mcp/stdio.js', 'build/skills', 'build/multiTenant/installed.json']
+
+// Flow looks for an installed Edge or Chrome in these machine-wide Windows folders.
+export function programFolders(parent = process.env) {
+  return Object.fromEntries(['ProgramFiles', 'ProgramFiles(x86)'].filter(key => parent[key]).map(key => [key, parent[key]]))
+}
+
+// Flow has its own home folder. Canvas import needs these to connect to the user's Chrome or Edge on request.
+export async function browserFolders(options) {
+  const { userDataRoots } = await import('./browser-sources.mjs')
+  const { chrome, edge } = await userDataRoots(options)
+  return [...chrome, ...edge]
+}
 
 async function launchService(root, runtime, signal, invokeDesktop) {
   const env = await prepareProcessHome(join(root, 'home'))
@@ -41,6 +53,7 @@ async function launchService(root, runtime, signal, invokeDesktop) {
     cwd: runtime,
     env: {
       ...env,
+      ...programFolders(),
       PATH: [runtime, process.env.PATH || env.PATH].join(delimiter),
       NODE_ENV: 'production',
       TOONFLOW_DATA_DIR: join(root, 'data'),
@@ -48,6 +61,7 @@ async function launchService(root, runtime, signal, invokeDesktop) {
       MOMO_FLOW_PARENT_PID: String(process.pid),
       MOMO_FLOW_SESSION: credential,
       MOMO_FLOW_DESKTOP_ORIGIN: desktop.origin,
+      MOMO_FLOW_BROWSERS: JSON.stringify(await browserFolders()),
     },
   })
   const ended = new AbortController()

@@ -71,10 +71,10 @@ function handleCommand(command: string) {
     border: 0;
     border-radius: var(--ui-radius);
     background: transparent;
-    color: var(--el-text-color-regular);
+    color: var(--themeSidebarText, var(--el-text-color-regular));
     cursor: pointer;
 
-    &:hover { background: var(--el-fill-color-light); }
+    &:hover { background: var(--themeSidebarHover, var(--el-fill-color-light)); }
     &:focus-visible { outline: 2px solid var(--el-color-primary); }
   }
 
@@ -99,7 +99,7 @@ function handleCommand(command: string) {
       color: var(--el-text-color-secondary);
       font-size: 12px;
       strong, span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-      strong { color: var(--el-text-color-primary); font-size: 14px; font-weight: 500; }
+      strong { color: var(--themeSidebarText, var(--el-text-color-primary)); font-size: 14px; font-weight: 500; }
     }
   }
 
@@ -115,6 +115,6 @@ function handleCommand(command: string) {
   }
 
   &.collapsed { @include compact; }
-  @media (max-width: 900px) { @include compact; }
+  @container home (max-width: 900px) { @include compact; }
 }
 </style>

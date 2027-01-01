@@ -34,7 +34,7 @@ import {
   momoAccountStatus, openMoMoAccount, refreshMoMoAccount,
 } from "@/stores/momoAccount";
 
-const props = defineProps<{ visible: boolean }>();
+const props = defineProps<{ visible?: boolean }>();
 const actionLabel = computed(() => {
   switch (momoAccount.value?.state) {
     case "signed-out": return translate("登录 MoMo");

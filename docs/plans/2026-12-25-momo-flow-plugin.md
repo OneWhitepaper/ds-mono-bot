@@ -12,7 +12,7 @@ projects and settings available for a later install.
 Build the pinned MIT-licensed application from the `plugins/Toonflow-app` Git
 submodule (fetch the exact commit if absent), using the matching
 Bun executable on the target OS and architecture. Bundle the web app, server,
-nodes, tools, extensions, MCP support and skills together as desktop resources
+nodes, tools, extensions, panels, MCP support and skills together as desktop resources
 outside the asar. Include the upstream source archive, license and dependency
 notices. Apply the patches and Vue components from `app/flow` to a disposable
 checkout and use the same MoMo Flow icon as the desktop catalog. Fingerprint
@@ -60,6 +60,14 @@ lifecycle actions or supply the panel rectangle. The guest has its own origin,
 storage and permissions. Credentials and child logs stay out of renderer state.
 Folders chosen through the native picker retain their canonical paths per account.
 The visible guest's main frame can invoke window controls.
+On Windows the child also receives the machine-wide program folders, so canvas
+import and browser tools can find an installed Edge or Chrome. Canvas import signs
+in through a browser profile kept by Flow. It connects to the user's own Chrome or
+Edge only when the user selects that option, accepts a warning about its scope and
+allows the connection in the browser. For this the child receives the locations of
+the two browser data folders, not the user's home folder. Flow skips closed browser
+ports before requesting access. It opens and closes its own tab. If access fails,
+Flow uses its own profile and says so.
 
 Toonflow selects the startup mode from its own saved configuration. A confirmed
 relaunch or device switch restarts the plugin process. Paired devices use
@@ -71,6 +79,10 @@ native preload. Access to the site follows Toonflow's own authentication rules.
 On navigation or reload discard stale placement requests. On service failure
 close the view and present retry. On account change or exit close the view and
 stop the process. Install checks the bundled runtime before recording success.
+
+An upgrade identifies bundled MoMo Flow 2.1.0 tools by file digest, including after
+a restore or downgrade. Tools the user edited, removed or installed separately
+stay as they are.
 
 ## Acceptance
 

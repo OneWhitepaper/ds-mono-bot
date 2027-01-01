@@ -293,9 +293,8 @@ body[data-ds-dark-theme] .dsb-quote-row[data-editing],body[data-ds-dark-theme] .
 .dsb-attach-x svg{width:12px;height:12px}
 .dsb-composer-tools{order:1;display:flex;flex:none;align-self:flex-end}
 .dsb-composer-input{order:2;display:flex;flex:1 1 0;min-width:0;padding:0 8px;box-sizing:border-box}
-.dsb-composer-input textarea{flex:1;width:100%;max-height:min(264px,32dvh);margin:0;border:0;outline:0;resize:none;background:none;color:var(--bt-ink);font:inherit;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);overflow-y:auto;overscroll-behavior:contain}
-.dsb-frame .dsb-composer-input[data-draft-expanded] textarea{min-height:min(300px,48dvh);max-height:56dvh}
-.dsb-composer-input textarea{transition:min-height .18s ease,max-height .18s ease}
+.dsb-composer-input[data-draft-expanded]{--dsb-draft-min-h:min(300px,48dvh);--dsb-draft-max-h:56dvh}
+.dsb-composer-input textarea{flex:1;width:100%;min-height:var(--dsb-draft-min-h,auto);max-height:var(--dsb-draft-max-h,min(264px,32dvh));margin:0;border:0;outline:0;resize:none;background:none;color:var(--bt-ink);font:inherit;font-size:var(--bt-content-fs,14px);line-height:calc(var(--bt-content-fs,14px) + 10px);overflow-y:auto;overscroll-behavior:contain;transition:max-height .18s ease}
 .dsb-draft-resize{display:grid;place-items:center;flex:none;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);cursor:pointer}
 .dsb-draft-resize:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .dsb-draft-resize:disabled{opacity:.45;cursor:default}

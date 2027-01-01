@@ -443,7 +443,8 @@ const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-smoke-fol
 const folderOf = sessionId => readdirSync(join(HOME, 'sessions')).find(dir => existsSync(join(HOME, 'sessions', dir, sessionId)))
 const coderParts = () => (botNamed('Coder').segments ?? []).length
 const partsBeforeFolder = coderParts()
-const teamFolder = folderOf(botNamed('Coder').sessionId)
+const initialCoder = botNamed('Coder')
+const teamFolder = folderOf(initialCoder.sessionId ?? initialCoder.id)
 await step('Coder works in a folder of its own', () => api('update-bot', { id: botNamed('Coder').id, workDir: project }), () => {
   const coder = botNamed('Coder')
   return expect(coder.workDir === project, `folder not saved (${coder.workDir})`)

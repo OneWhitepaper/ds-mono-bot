@@ -1,15 +1,19 @@
 // On macOS, a packaged app running from a writable .app bundle uses the in-place self-updater
-// (downloading from the configured feed, showing a restart card, and stopping the Host on accept),
-// while a non-bundle or read-only install falls back to the release page.
+// (downloading from the signed catalog and showing a restart card). A data-move relaunch must
+// leave the prepared update uninstalled.
 import assert from 'node:assert/strict'
 import childProcess, { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { generateKeyPairSync } from 'node:crypto'
+import { once } from 'node:events'
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { syncBuiltinESMExports } from 'node:module'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { desktopEntry, publicConfig, signCatalog } from '../scripts/distribution.mjs'
+import { previewServer } from '../scripts/serve-distribution.mjs'
+import { catalogPath } from '../src/distribution/catalog.mjs'
 import { app, paths, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { answerCard, handOff, startApp, waitFor, window, windowCards } from './helpers/app-harness.mjs'
@@ -18,10 +22,7 @@ import { assertMoMoSigningChecks, buildAdHocComputerHelper, fixtureSigningVerifi
 
 await installHooks()
 
-const REAL_PLATFORM = process.platform
-if (REAL_PLATFORM === 'darwin') Object.defineProperty(process, 'platform', { value: 'darwin' })
-
-test('packaged macOS .app bundle downloads update and prompts to restart in main.mjs', { skip: REAL_PLATFORM !== 'darwin' }, async (t) => {
+test('packaged macOS .app bundle downloads update and prompts to restart in main.mjs', { skip: process.platform !== 'darwin' }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ds-bot-main-darwin-self-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
 
@@ -53,60 +54,48 @@ test('packaged macOS .app bundle downloads update and prompts to restart in main
   const buildDir = join(root, 'build')
   mkdirSync(installDir, { recursive: true })
   mkdirSync(buildDir, { recursive: true })
-  const currentBundle = buildBundle(installDir, '0.2.2')
-  const nextBundle = buildBundle(buildDir, '9.9.9')
+  const currentVersion = app.getVersion()
+  const nextVersion = '9.9.9'
+  const currentBundle = buildBundle(installDir, currentVersion)
+  const nextBundle = buildBundle(buildDir, nextVersion)
+
+  const assetName = `MoMo-Bot-${nextVersion}-mac-${process.arch}.zip`
+  const zipFile = join(root, assetName)
+  execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', nextBundle.appPath, zipFile])
+  const entry = await desktopEntry(zipFile, 'darwin', process.arch, nextVersion, {
+    build: 1, channel: 'stable', notes: '- Native macOS self-update (#999)', publishedAt: new Date().toISOString(),
+  })
+  entry.minDesktop = currentVersion
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const site = join(root, 'site')
+  const artifact = join(site, entry.path)
+  const catalog = join(site, catalogPath)
+  mkdirSync(dirname(artifact), { recursive: true })
+  mkdirSync(dirname(catalog), { recursive: true })
+  renameSync(zipFile, artifact)
+  writeFileSync(catalog, JSON.stringify(signCatalog([entry], privateKey)))
+
+  const requests = []
+  const server = previewServer(site, path => requests.push(path))
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const origin = `http://127.0.0.1:${server.address().port}`
+
+  // Use the preview trust anchor through the packaged app's normal distribution loader.
+  const configPath = fileURLToPath(new URL('../ui/dist/distribution.json', import.meta.url))
+  const config = JSON.stringify({ ...publicConfig(privateKey, origin), preview: true })
+  const readFileSync = fs.readFileSync
   const signingCalls = []
+  t.mock.method(fs, 'readFileSync', (path, ...args) => path === configPath ? config : readFileSync(path, ...args))
   t.mock.method(childProcess, 'execFile', fixtureSigningVerifier(childProcess.execFile, signingCalls))
   syncBuiltinESMExports()
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
 
-  const assetName = `MoMo-Bot-9.9.9-mac-${process.arch}.zip`
-  const zipFile = join(root, assetName)
-  execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', nextBundle.appPath, zipFile])
-  const zipBytes = readFileSync(zipFile)
-  const zipHash = createHash('sha256').update(zipBytes).digest('hex')
-  const sumsText = `${zipHash}  ${assetName}\n`
-
-  let baseUrl = ''
-  const server = createServer((req, res) => {
-    if (req.url === '/releases.json') {
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify([{
-        tag_name: 'v9.9.9',
-        html_url: 'https://github.com/OneWhitepaper/ds-mono-bot/releases/tag/v9.9.9',
-        draft: false,
-        prerelease: false,
-        body: '- Native macOS self-update (#999)',
-        assets: [
-          { name: assetName, browser_download_url: `${baseUrl}/v9.9.9/${assetName}` },
-          { name: 'SHA256SUMS.txt', browser_download_url: `${baseUrl}/v9.9.9/SHA256SUMS.txt` },
-        ],
-      }]))
-      return
-    }
-    if (req.url === `/v9.9.9/${assetName}`) {
-      res.writeHead(200, { 'content-type': 'application/zip', 'content-length': String(zipBytes.length) })
-      res.end(zipBytes)
-      return
-    }
-    if (req.url === '/v9.9.9/SHA256SUMS.txt') {
-      res.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(Buffer.byteLength(sumsText)) })
-      res.end(sumsText)
-      return
-    }
-    res.writeHead(404)
-    res.end('not found')
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => server.close())
-  baseUrl = `http://127.0.0.1:${String(server.address().port)}`
-
   const origExecPath = process.execPath
   Object.defineProperty(process, 'execPath', { value: currentBundle.exe, configurable: true })
-  process.env.DS_BOT_UPDATE_URL = `${baseUrl}/releases.json`
   t.after(() => {
     Object.defineProperty(process, 'execPath', { value: origExecPath, configurable: true })
-    delete process.env.DS_BOT_UPDATE_URL
   })
 
   try {
@@ -117,17 +106,23 @@ test('packaged macOS .app bundle downloads update and prompts to restart in main
     hostState.release()
     await handOff()
 
-    // Wait for the downloaded update to pop the restart card (not the release-page download card).
-    await waitFor(() => windowCards(win).length === 1, 'show the restart card')
+    const winEvent = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+    const readUpdateState = () => state.ipc.get('ds-bot:app-update-state')(winEvent)
+    await waitFor(() => {
+      const status = readUpdateState()
+      assert.notEqual(status?.phase, 'failed', JSON.stringify(status))
+      return windowCards(win).length === 1
+    }, 'show the restart card')
     const card = windowCards(win)[0]
     assert.match(card.message, /9\.9\.9/u)
     assert.match(card.detail, /Native macOS self-update/u)
 
-    const winEvent = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
-    const updateState = await state.ipc.get('ds-bot:app-update-state')(winEvent)
+    const updateState = readUpdateState()
     assert.equal(updateState.phase, 'downloaded')
-    assert.equal(updateState.version, '9.9.9')
+    assert.equal(updateState.version, nextVersion)
     assert.equal(updateState.autoInstall, true)
+    assert.ok(requests.includes(catalogPath), 'download must come from the signed catalog')
+    assert.ok(requests.includes(entry.path), 'the catalog artifact must be downloaded')
     assertMoMoSigningChecks(signingCalls)
 
     // Choose "Later" (leaving autoInstall=true armed), then perform a data move from Settings.
@@ -143,7 +138,7 @@ test('packaged macOS .app bundle downloads update and prompts to restart in main
     await waitFor(() => state.relaunches.length === 1, 'relaunch after data move')
     await waitFor(() => state.tray?.destroyed === true, 'quit after data move')
     assert.equal(existsSync(join(paths.userData, 'logs', 'mac-updater.log')), false, 'data-move relaunch must not spawn swap helper')
-    assert.equal(execFileSync(currentBundle.exe, [], { encoding: 'utf8' }).trim(), '0.2.2', 'bundle stays untouched during data-move relaunch')
+    assert.equal(execFileSync(currentBundle.exe, [], { encoding: 'utf8' }).trim(), currentVersion, 'bundle stays untouched during data-move relaunch')
   } finally {
     if (!state.tray?.destroyed) {
       app.quit()

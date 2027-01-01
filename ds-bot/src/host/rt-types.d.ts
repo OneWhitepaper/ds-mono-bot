@@ -136,8 +136,6 @@ export interface HostRuntime {
   approveFolder: any
   /** @owner src/host/agents.js */
   archiveAgentSession: any
-  canDeleteAgentSessions: () => boolean
-  deleteAgentSession: any
   /** @owner src/host/memory.js */
   archiveBotMemory: any
   /** @owner src/host/memory.js */
@@ -278,6 +276,8 @@ export interface HostRuntime {
   cancelWork: any
   /** @owner src/host/tools.js */
   cancelWorkByUser: any
+  /** @owner src/host/agents.js */
+  canDeleteAgentSessions: any
   /** @owner src/host/watch-tools.js */
   canManageWatchesInSession: any
   /** @owner src/host/bot-tasks.js */
@@ -558,6 +558,8 @@ export interface HostRuntime {
   defaultTeamFolder: any
   /** @owner src/host/watches.js */
   deferWatchRoomDelivery: any
+  /** @owner src/host/agents.js */
+  deleteAgentSession: any
   /** @owner src/host/roster.js */
   deleteBot: any
   /** @owner src/host/roster.js */

@@ -668,6 +668,7 @@ export const Composer = memo(function Composer({
   const field = useRef(null)
   const [longDraft, setLongDraft] = useState(false)
   const [expandedDraftChat, setExpandedDraftChat] = useState(null)
+  const draftExpanded = Boolean(text) && expandedDraftChat === chatKey
   const fileInput = useRef(null)
   const openModelRef = useRef(undefined)
   const openPermissionRef = useRef(undefined)
@@ -969,7 +970,7 @@ export const Composer = memo(function Composer({
   useLayoutEffect(() => {
     measureDraft()
     if (!text) setExpandedDraftChat(null)
-  }, [text, measureDraft])
+  }, [text, draftExpanded, measureDraft])
   useLayoutEffect(() => {
     const node = field.current
     if (!node || typeof ResizeObserver !== 'function') return undefined
@@ -2941,7 +2942,6 @@ export const Composer = memo(function Composer({
         : t('Press {shortcut} to send queued messages', { shortcut: isMacPlatform ? '⌘Enter' : 'Ctrl+Enter' }))
       : placeholder
 
-  const draftExpanded = Boolean(text) && expandedDraftChat === chatKey
   const resizeLabel = draftExpanded ? t('Collapse draft') : t('Expand draft')
   const inputField = h('div', { className: 'dsb-composer-input', 'data-input-scroll': '', 'data-draft-expanded': draftExpanded || undefined },
     h('textarea', {

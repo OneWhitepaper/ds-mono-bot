@@ -125,6 +125,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: conversation titles',
     'effect ds-bot: privacy cache',
     'on tools/execute',
+    'on workspace/session-deleted',
     'on session-manager/session-deleted',
     'effect ds-bot: Agent message edits',
     'effect ds-bot: worker sessions',

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import { mountTestSystemPrompt } from './session-fixture.js'
 
 // Deep View registers show_view globally for plain sessions; ds-bot registers its
 // own in the agent scope of every session it owns, and the scoped one wins.
@@ -15,6 +16,7 @@ const tool = (description) => defineTool({
 
 const setup = async (t, run) => {
   const ctx = new Context()
+  await mountTestSystemPrompt(ctx)
   await ctx.plugin(ToolRuntime)
   t.after(async () => ctx.fiber.dispose())
   const plugin = { inject: ['tools'], apply: inner => run(inner.tools, inner) }

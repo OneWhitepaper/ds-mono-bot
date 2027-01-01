@@ -1,0 +1,1947 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c0c0c">
+  <meta property="og:title" content="MoMo · 你的 AI 团队工作台">
+  <meta property="og:description" content="让 AI 助手协作调研、编程和创作。探索 MoMo agent、MoMo bot、MoMo Flow 与 MoMo Go。">
+  <meta name="description" content="在 MoMo 里组建你的 AI 团队，让不同的助手在群聊中协作，分工处理资料、核对结果，按时交付周报。">
+  <title>MoMo · 你的 AI 团队工作台</title>
+  <script>
+    const root = document.documentElement;
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    if (!reducedMotion.matches && Element.prototype.animate && 'IntersectionObserver' in window) {
+      root.classList.add('entrance', 'entrance-s2');
+      setTimeout(() => {
+        root.classList.remove('entrance');
+        if (!root.classList.contains('hero-ready')) root.classList.remove('entrance-s2');
+      }, 3500);
+    }
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" media="print" onload="this.media='all'">
+  <style>
+    * { box-sizing: border-box; }
+    html {
+      font-size: 16px;
+      scroll-behavior: smooth;
+      background: #0c0c0c;
+      color-scheme: dark;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      -webkit-text-size-adjust: 100%;
+    }
+    body, h1, h2, p, ul, ol { margin: 0; }
+    body { background: #0c0c0c; color: #fff; }
+    body.menu-open { overflow: hidden; }
+    a { color: inherit; text-decoration: none; }
+    button { padding: 0; border: 0; color: inherit; background: none; cursor: pointer; }
+    svg { display: block; flex: none; }
+    ul, ol { list-style: none; padding: 0; }
+    :focus-visible { outline: 2px solid #78d0cd; outline-offset: 6px; }
+    ::selection { color: #101010; background: #ffe776; }
+
+    :root {
+      --bg: #0c0c0c;
+      --box: #111111;
+      --hairline: rgba(255,255,255,0.065);
+      --heading: #fafafa;
+      --subtitle: #9e9e9e;
+      --nav: #bcbcbc;
+      --placeholder: #aeaeae;
+      --chip-fill: rgba(255,255,255,0.028);
+      --chip-border: rgba(255,255,255,0.30);
+      --chip-edge: linear-gradient(135deg,
+        rgba(255,255,255,1) 0%, rgba(255,255,255,0.94) 22%,
+        rgba(255,255,255,0.44) 38%, rgba(255,255,255,0.28) 50%,
+        rgba(255,255,255,0.11) 63%, rgba(255,255,255,0.04) 75%, rgba(255,255,255,0.02) 100%);
+      --icon: #e8e8e8;
+      --strip: #8c8c8c;
+      --grad: linear-gradient(90deg,
+        rgba(255,232,120,0) 0%, #ffe776 6%, #ffd400 26%, #ffd000 42%,
+        #c9c93c 60%, #86ca8a 74%, #78d0cd 88%, rgba(120,208,205,0.55) 100%);
+      --grad-solid: linear-gradient(90deg,
+        #ffe776 0%, #ffd400 22%, #ffd000 40%, #c9c93c 60%, #86ca8a 76%, #78d0cd 100%);
+      --side: clamp(20px,6.4vw,110px);
+      --top: clamp(68px,6vw,88px);
+      --text-size: clamp(.97rem,1.3vw,1.25rem);
+      --control: clamp(40px,3.1vw,48px);
+      --muted: #a4a4a6;
+      --line: #292929;
+      --content: 1184px;
+      scroll-padding-top: calc(var(--top) + 24px);
+      background: var(--bg);
+      font-family: "Inter","Helvetica Neue",Arial,"Noto Sans SC",system-ui,sans-serif;
+    }
+    button, textarea { font: inherit; }
+    [hidden] { display: none !important; }
+    h3, figure, pre { margin: 0; }
+    h1,h2,h3,strong { text-wrap: balance; }
+    .icon { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .section-one { position: relative; isolation: isolate; }
+    .wave {
+      position: absolute;
+      pointer-events: none;
+      inset: 18% 0 auto;
+      z-index: -1;
+      width: 100%;
+      height: 70%;
+      overflow: hidden;
+    }
+    .page {
+      display: flex;
+      flex-direction: column;
+      min-height: 100dvh;
+      padding: var(--top) 18px 0;
+    }
+    header {
+      position: fixed;
+      z-index: 10;
+      inset: 0 0 auto;
+    }
+    header::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0;
+      background: rgba(12,12,12,.88);
+      backdrop-filter: blur(20px);
+    }
+    header.scrolled { box-shadow: 0 1px rgba(255,255,255,.07); }
+    .topbar {
+      height: var(--top);
+      margin: auto;
+      padding-inline: clamp(18px,4.4vw,84px);
+      max-width: 1700px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      font-size: clamp(.96rem,1.12vw,1.1rem);
+    }
+    .logo {
+      justify-self: start;
+      display: inline-flex;
+      align-items: center;
+      gap: clamp(7px,0.55vw,10px);
+      font-size: clamp(1.35rem,1.75vw,1.7rem);
+      font-weight: 600;
+      letter-spacing: -0.05em;
+      line-height: 1;
+    }
+    .logo svg { width: clamp(34px,2.95vw,44px); }
+    .nav-links { display: flex; align-items: center; gap: clamp(1.6rem,2.63vw,2.75rem); }
+    .nav-links a {
+      display: block;
+      padding: 0.5em 0;
+      color: var(--nav);
+      font-weight: 400;
+      letter-spacing: 0.005em;
+      transition: color .18s ease;
+    }
+    .nav-links a[aria-current], .nav-links a:hover { color: #f2f2f2; }
+    .nav-links a[aria-current] { text-decoration: underline #88cdb8 2px; text-underline-offset: 8px; }
+    button:active, .brand:active, .text-link:active { opacity: .72; }
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      justify-self: end;
+      gap: 9px;
+      padding: .78em 1.4em;
+      border-radius: 999px;
+      background: #fff;
+      color: #0c0c0c;
+      font-size: clamp(.92rem,1.02vw,1.05rem);
+      font-weight: 500;
+      line-height: 1.3;
+      transition: background-color .18s ease, transform .18s ease;
+    }
+    .cta:hover { background: #ededed; }
+    .cta:active { transform: scale(.98); }
+    .burger, .nav-overlay { display: none; }
+
+    .hero {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: clamp(48px,6vh,96px) 0;
+      text-align: center;
+    }
+    h1 {
+      font-weight: 500;
+      font-size: clamp(3.1rem,4.95vw,5.1rem);
+      line-height: 1.04;
+      letter-spacing: -0.021em;
+      color: var(--heading);
+    }
+    .hl-mask {
+      display: block;
+      padding-bottom: 0.16em;
+      margin-bottom: -0.16em;
+    }
+    .hl-line { display: block; }
+    h1 .hl-mask + .hl-mask { margin-top: .125em; }
+
+    .subtitle {
+      color: var(--subtitle);
+      font-size: var(--text-size);
+      font-weight: 400;
+      line-height: 1.65;
+      letter-spacing: .015em;
+      margin-top: clamp(1.15rem,2.1vw,2rem);
+    }
+    .composer-shell {
+      width: 100%;
+      display: flex;
+      justify-content: center;
+      isolation: isolate;
+      transform: translate3d(0,0,0);
+      margin-top: clamp(1.2rem,2.9vw,3.05rem);
+    }
+    .composer {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      width: min(100%,clamp(620px,53vw,820px));
+      min-height: clamp(178px,14vw,216px);
+      padding: clamp(17px,1.77vw,28px);
+      border: 1px solid var(--hairline);
+      border-radius: clamp(14px,1.32vw,22px);
+      background: linear-gradient(180deg,rgba(255,255,255,0.028),rgba(255,255,255,0) 42%), var(--box);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.04);
+      text-align: left;
+    }
+    .composer::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -2;
+      border-radius: inherit;
+      box-shadow: 0 2px 40px rgba(0,0,0,0.45);
+    }
+    .composer-glow {
+      position: absolute;
+      z-index: -1;
+      inset: 0 0 calc(-1 * clamp(3px,0.35vw,6px));
+      border-radius: inherit;
+      background: var(--grad-solid);
+      filter: blur(0.4px);
+      opacity: 0.95;
+    }
+    .placeholder {
+      border: none;
+      padding: 0;
+      background: transparent;
+      outline: 0;
+      resize: none;
+      color: white;
+      font-size: var(--text-size);
+      line-height: 1.5;
+      width: 100%;
+      flex: 1;
+    }
+    .placeholder::placeholder { color: var(--placeholder); opacity: 1; }
+    .composer:focus-within { border-color: #757575; }
+    .composer, .placeholder { cursor: text; }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: clamp(8px,1.08vw,18px);
+      margin-top: auto;
+      padding-top: 20px;
+      color: var(--icon);
+    }
+    .controls > button { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+    .chip {
+      position: relative;
+      height: var(--control);
+      border-radius: 999px;
+      background: var(--chip-fill);
+      box-shadow: inset 0 0 0 1px var(--chip-border);
+      gap: .42em;
+      padding: 0 clamp(12px,1.4vw,23px);
+      font-size: clamp(.86rem,1.08vw,1rem);
+      color: #eee;
+      transition: background-color .18s ease;
+    }
+    @supports ((mask-composite: exclude) or (-webkit-mask-composite: xor)) {
+      .chip { box-shadow: none; }
+      .chip::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        padding: 1px;
+        border-radius: inherit;
+        background: var(--chip-edge);
+        -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+        -webkit-mask-composite: xor;
+        mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+        mask-composite: exclude;
+      }
+    }
+    .chip:hover { background: rgba(255,255,255,0.06); }
+    .chip[aria-pressed=true] { color: #ffe776; background: #302811; box-shadow: inset 0 0 0 1px #ffe776; }
+    .chip[aria-pressed=true]::before { display: none; }
+    .generate { margin-left: auto; gap: .9em; font-size: .94rem; }
+    .generate:hover { color: #fff; }
+    .send {
+      display: inline-flex;
+      --send-ring: clamp(1.1px,0.092vw,1.53px);
+      position: relative;
+      width: calc(var(--control) + 2px);
+      aspect-ratio: 1;
+      padding: var(--send-ring);
+      border-radius: 50%;
+      background: var(--grad-solid);
+      transition: filter .18s ease, transform .18s ease;
+    }
+    .send::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: var(--grad-solid);
+      border-radius: 50%;
+    }
+    .send-inner {
+      position: relative;
+      flex: 1;
+      height: 100%;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      background: #141414;
+      color: #fafafa;
+    }
+    .send-inner svg { width: 44%; }
+    .generate:hover .send { filter: brightness(1.08); }
+    .generate:active .send { transform: scale(.95); }
+    .hero-ready .send::before { animation: send-ring-sweep 10s linear infinite; }
+    @keyframes send-ring-sweep {
+      from { transform: rotate(0); }
+      to { transform: rotate(360deg); }
+    }
+
+    .brands {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: clamp(32px,6.3vw,114px);
+      padding-bottom: clamp(36px,7.2vh,92px);
+    }
+    .brand {
+      color: var(--strip);
+      display: inline-flex;
+      align-items: center;
+      gap: .42em;
+      font-size: clamp(17px,1.55vw,25px);
+      font-weight: 600;
+      letter-spacing: -.037em;
+      transition: color .2s;
+    }
+    .brand:hover { color: white; }
+    .brand svg { width: 1.5em; }
+    .container {
+      width: min(var(--content),100% - var(--side) * 2);
+      margin-inline: auto;
+    }
+    .block { padding-block: clamp(76px,8.3vw,136px); scroll-margin-top: clamp(-80px,-5vw,-30px); }
+    .divider { border-top: 1px solid var(--line); }
+    h2 {
+      color: var(--heading);
+      font-size: clamp(2.1rem,3.65vw,3.7rem);
+      font-weight: 500;
+      line-height: 1.22;
+      letter-spacing: -.032em;
+    }
+    h3 { font-size: clamp(1.35rem,1.95vw,1.8rem); line-height: 1.36; letter-spacing: -.028em; font-weight: 500; }
+    .center { text-align: center; }
+    .summary { color: var(--muted); margin-top: 20px; font-size: clamp(1rem,1.25vw,1.17rem); line-height: 1.75; text-wrap: pretty; }
+    .text-link { display: inline-flex; align-items: center; gap: .42em; color: #ebebeb; font-size: .95rem; }
+    .text-link .icon { width: 1em; transition: transform .2s ease; }
+    .text-link:hover .icon { transform: translate(2px,-2px); }
+    .text-link:hover { color: #ffe776; }
+    .product-grid {
+      margin-top: clamp(42px,4.3vw,72px);
+      display: grid;
+      grid-template-columns: repeat(2,minmax(0,1fr));
+      gap: clamp(48px,5vw,80px) clamp(24px,2.9vw,48px);
+    }
+    .product { scroll-margin-top: 16px; }
+    .product-preview { display: block; border-radius: 22px; }
+    .product-preview .visual { transition: border-color .2s ease, box-shadow .2s ease; }
+    .product-preview .visual::after {
+      content: "↗";
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      width: 32px;
+      height: 32px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #ffffff2b;
+      border-radius: 50%;
+      background: #111b;
+      color: #ddd;
+      transition: background-color .2s, color .2s;
+    }
+    .product-preview:is(:hover,:focus-visible) .visual, .product:target .visual {
+      border-color: #92cfbd;
+      box-shadow: 0 0 0 3px #92cfbd24;
+    }
+    .product-preview:is(:hover,:focus-visible) .visual::after, .product:target .visual::after {
+      color: #111;
+      background: #c2f0de;
+    }
+    .product:target h3 { color: #b5ead9; }
+    .product > .text-link { min-height: 40px; padding-inline-end: 16px; }
+    .product h3 { display: flex; align-items: center; gap: .42em; margin-top: 23px; font-weight: 600; }
+    .product h3 svg { width: 1.16em; height: 1.16em; }
+    .product p { color: var(--muted); line-height: 1.75; max-width: 33em; margin: 10px 0 18px; }
+    .visual {
+      position: relative;
+      isolation: isolate;
+      aspect-ratio: 1.7;
+      border-radius: 22px;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      container-type: inline-size;
+      background: #151515;
+      border: 1px solid #ffffff12;
+    }
+    .visual::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0;
+      opacity: .49;
+      background-image: radial-gradient(#ffffff28 .7px, transparent .9px);
+      background-size: 15px 15px;
+      mask-image: linear-gradient(to bottom,#000 20%,transparent 100%);
+    }
+    .agent-art { background: radial-gradient(ellipse at 53% 95%,#705221,#2f2619 47%,#171613 86%); }
+    .task {
+      width: 76%;
+      color: #f9f9f9;
+      font-size: 2.55cqw;
+      background: linear-gradient(160deg,#22211d,#111110 60%);
+      border: 1px solid #ffffff25;
+      border-radius: 2.6cqw;
+      box-shadow: 0 3cqw 9cqw #0009;
+      padding: 4.4cqw;
+    }
+    .task strong { display: flex; align-items: center; gap: .6em; font-size: 1.13em; font-weight: 500; }
+    .task strong svg { color: #f3d777; }
+    .task li { display: flex; align-items: center; gap: .6em; font-size: .95em; color: #d2d2d0; margin-top: .9em; }
+    .task li svg { color: #96d4b3; width: 1.1em; }
+    .file { margin-top: 1.2em; display: flex; align-items: center; gap: .6em; font-size: .9em; background: #ffffff09; border: 1px solid #ffffff12; border-radius: .65em; padding: .83em 1em; }
+    .file span { margin-left: auto; color: #999; font-size: .92em; }
+    .bot-art { background: radial-gradient(ellipse at 45% 50%,#143f3d,#101c1c 56%,#121716 90%); }
+    .network { width: 100%; position: absolute; inset: 0; }
+    .person {
+      position: absolute;
+      display: grid;
+      gap: .54em;
+      justify-items: center;
+      color: #efefef;
+      font-size: 2.53cqw;
+      transform: translate(-50%,-50%);
+    }
+    .person svg {
+      width: 9.5cqw;
+      height: 9.5cqw;
+      padding: 2cqw;
+      border-radius: 50%;
+      color: #17231f;
+      background: linear-gradient(130deg,#fafafa,#76b9ad);
+      box-shadow: 0 0 0 1cqw #ffffff09, 0 1cqw 4cqw #0005;
+    }
+    .person.chief svg { width: 13cqw; height: 13cqw; background: linear-gradient(140deg,#fff9b9,#ebcd52 34%,#76dbcd 90%); }
+    .chief { left: 50%; top: 52%; }
+    .research { left: 19%; top: 36%; }
+    .writer { left: 82%; top: 28%; }
+    .reviewer { left: 75%; top: 80%; }
+    .flow-art { background: radial-gradient(ellipse at bottom,#372e26,#181716 76%); }
+    .flow-art .frames::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 0;
+      height: 1px;
+      width: 100%;
+      background: #bea472;
+      z-index: -1;
+    }
+    .frames { display: flex; width: 100cqw; gap: 5cqw; justify-content: center; transform: rotate(-5deg); }
+    .shot {
+      flex: 0 0 42cqw;
+      border: 1px solid #ffffff30;
+      background: #171717;
+      padding: 1.4cqw;
+      border-radius: 2cqw;
+      box-shadow: 0 2cqw 6cqw #0007;
+      font-size: 2.2cqw;
+      color: #d9d9dc;
+    }
+    .shot svg { width: 100%; border-radius: 1cqw; margin-bottom: 1.5cqw; }
+    .shot:nth-child(2) { transform: scale(1.09); }
+    .shot:first-child { filter: saturate(.7) brightness(.86); }
+    .voice-art { background: radial-gradient(ellipse at center,#243a37 0,#141817 57%,#131414 82%); }
+    .voice { width: 100%; position: absolute; inset: 0; }
+    .voice-title { position: absolute; font-size: 3.9cqw; top: 16%; font-weight: 500; letter-spacing: -.03em; }
+    .voice-caption { position: absolute; bottom: 14%; font-size: 2.66cqw; color: #d0dcd9; }
+    .section-two {
+      font-family: -apple-system,BlinkMacSystemFont,"Helvetica Neue","Segoe UI",Arial,"Noto Sans SC",sans-serif;
+      padding-top: 8px;
+      scroll-margin-top: 12px;
+    }
+    .tabs { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; }
+    .tabs button {
+      font-size: .97rem;
+      color: #aaa;
+      border-radius: 100px;
+      padding: .65em 1.3em;
+      transition: background-color .2s,color .2s;
+    }
+    .tabs button:hover { color: white; }
+    .tabs button[aria-pressed=true] { background: #f4f4f4; color: #111; cursor: default; }
+    .cases { margin: 32px 0; }
+    .panel {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      border-radius: 24px;
+      padding: clamp(24px,4.4vw,66px) 6%;
+      background:
+        radial-gradient(120% 150% at 9% 52%, #d2ae1a 0%, #bf9f28 22%, rgba(175,155,55,0) 56%),
+        radial-gradient(120% 150% at 95% 50%, #64a3a2 0%, #4d9494 34%, rgba(70,140,140,0) 64%),
+        radial-gradient(80% 110% at 42% 6%, rgba(150,160,55,.55) 0%, rgba(150,160,60,0) 42%),
+        linear-gradient(96deg, #c6a119 0%, #b0972a 32%, #7ba184 62%, #509393 100%);
+    }
+    .panel::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0;
+      background: radial-gradient(135% 120% at 50% 50%, transparent 58%, rgba(0,0,0,.30) 100%);
+    }
+    .chat {
+      width: 100%;
+      max-width: 834px;
+      margin-inline: auto;
+      background: #0d0d0d;
+      border-radius: 18px;
+      box-shadow: 0 28px 65px -18px #0006;
+      padding: clamp(18px,2.35vw,40px);
+    }
+    .live { display: flex; align-items: center; gap: .6em; border-bottom: 1px solid var(--line); padding-bottom: 20px; }
+    .live::before { content: ""; width: 9px; height: 9px; background: #65d588; border-radius: 50%; box-shadow: 0 0 8px #36ef6a63; }
+    .live span:last-child { color: #a7a7a7; margin-left: auto; font-size: .87em; }
+    .message { display: flex; align-items: flex-start; gap: 13px; margin-top: 24px; }
+    .message.user { justify-content: flex-end; }
+    .avatar {
+      flex: none;
+      display: grid;
+      place-items: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: linear-gradient(105deg,#f5c40a 0%,#dcae3f 40%,#6ac6a0 62%,#22c0cf 100%);
+    }
+    .user .avatar { background: #383838; }
+    .speaker { display: block; font-weight: 500; color: #bcbcbc; font-size: .86em; margin-bottom: .48em; }
+    .bubble {
+      max-width: 80%;
+      padding: .8em 1.15em;
+      background: #1c1c1c;
+      color: #efefef;
+      font-size: clamp(.91rem,1.13vw,1.07rem);
+      line-height: 1.65;
+      border-radius: 15px;
+    }
+    .bubble ul { padding-left: 1.22em; margin: .7em 0 0; list-style: disc; }
+    .bubble li::marker { color: #97c9bf; }
+    .inputbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 7px 7px 22px;
+      border-radius: 999px;
+      margin-top: 32px;
+      background: #fafafa;
+      color: #313131;
+      font-size: .95rem;
+      width: 100%;
+      text-align: left;
+      gap: 10px;
+    }
+    .inputbar .icon { width: 36px; height: 36px; padding: 8px; background: #101010; color: #fff; border-radius: 50%; }
+    .inputbar:hover { background: #ffefae; }
+
+    .split { display: grid; grid-template-columns: 35% minmax(0,1fr); gap: 7%; align-items: start; }
+    .split .summary { font-size: 1rem; max-width: 23em; }
+    .split .text-link { margin-top: 20px; }
+    .steps { display: grid; gap: 34px; counter-reset: step; }
+    .steps li { padding-left: 58px; position: relative; counter-increment: step; }
+    .steps li::before {
+      content: counter(step);
+      position: absolute;
+      left: 0;
+      top: -2px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #444;
+      color: #eee;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: #171717;
+    }
+    .steps li:not(:last-child)::after { content: ""; position: absolute; left: 17px; top: 42px; bottom: -24px; width: 1px; background: #323232; }
+    .steps h3 { font-size: 1.22rem; }
+    .steps li > a { display: block; }
+    .steps a:hover h3 { color: #ffe776; }
+    .steps li:has(a:focus-visible)::before, .steps li:hover::before { background: #eee; color: #111; }
+    .steps p, details p { color: var(--muted); line-height: 1.85; margin-top: 8px; }
+    .steps a span, details a, .installer p a { color: #e9e9e9; text-decoration: underline; text-underline-offset: .25em; text-decoration-color: #888; }
+    .steps a:hover span, details a:hover, .installer p a:hover { color: #ffe776; }
+    .steps a::before { content: ""; position: absolute; inset: -6px 0; }
+    details[open] summary { color: #b5ead9; }
+    summary:hover { color: #ffe776; }
+    details { border-bottom: 1px solid var(--line); }
+    details:first-child { border-top: 1px solid var(--line); }
+    details p { padding: 0 18px 24px 0; margin-top: -6px; }
+    summary {
+      font-size: clamp(1rem,1.3vw,1.17rem);
+      line-height: 1.6;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 23px 0;
+      cursor: pointer;
+      list-style: none;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: "+"; color: #aaa; font-size: 1.55rem; line-height: 1; font-weight: 400; }
+    details[open] summary::after { content: "−"; color: #fff; }
+    .access {
+      position: relative;
+      background: radial-gradient(ellipse at 8% 110%,#44361470,transparent 52%),radial-gradient(ellipse at 104% 80%,#153736a1,transparent 51%),#111;
+      border-block: 1px solid #ffffff0d;
+    }
+    .platforms { margin: 35px 0 28px; }
+    .installer {
+      width: min(100%, 780px);
+      margin: auto;
+      padding: clamp(20px,3vw,38px);
+      border-radius: 20px;
+      border: 1px solid #ffffff20;
+      background: #101010;
+      box-shadow: 0 20px 54px #0002;
+    }
+    .installer h3 { font-size: 1.35rem; }
+    .installer p { font-size: .96rem; color: var(--muted); line-height: 1.8; margin-top: 10px; overflow-wrap: anywhere; }
+    .install-heading, .actions { display: flex; flex-wrap: wrap; gap: 15px; align-items: center; justify-content: space-between; }
+    .actions { justify-content: flex-start; gap: 18px; margin-top: 24px; }
+    .actions .cta { font-size: .94rem; }
+    .subtle, .copy {
+      display: inline-flex;
+      gap: .55em;
+      align-items: center;
+      justify-content: center;
+      color: #eee;
+      font-size: .9rem;
+      border-radius: 999px;
+      border: 1px solid #424242;
+      padding: .63em 1.05em;
+    }
+    .subtle:hover, .copy:hover { background: #272727; }
+    button:disabled { opacity: .6; cursor: progress; }
+    button, a, summary { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    .source-code {
+      margin-top: 21px;
+      padding: 18px;
+      background: #1b1b1b;
+      color: #eee;
+      border-radius: 12px;
+      font-size: .9rem;
+    }
+    .source-code .copy { padding: 7px 10px; border: none; margin: -7px -10px -7px auto; font-size: .85rem; }
+    .source-code .copy:hover { color: #ffe776; background: transparent; }
+    .source-code pre { font: .88rem/1.85 "Cascadia Code",Consolas,monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 16px; }
+    .source-code .install-heading { color: #ababab; }
+    #release-files { display: flex; gap: 12px; flex-wrap: wrap; }
+    #release-files:not(:empty) { margin-top: 14px; }
+    #release-status { color: #d3cfb1; }
+    #release-status:empty { display: none; }
+    #check:disabled .icon { animation: send-ring-sweep 1.2s linear infinite; }
+    [data-copy][data-copied] { background: #b5ead9; color: #101010; }
+    .source-code .copy[data-copied] { color: #b5ead9; background: transparent; }
+    .site-footer { border-top: 1px solid var(--line); padding: 64px 0 24px; }
+    .footer-links { display: grid; grid-template-columns: 2fr repeat(3,1fr); gap: 32px; }
+    .footer-links h3 { font-size: 1rem; letter-spacing: 0; margin: 7px 0 18px; }
+    .footer-links nav a { display: block; width: fit-content; color: var(--muted); font-size: .92rem; padding: .46em 0; }
+    .footer-links a:hover, .legal a:hover { color: white; }
+    .footer-links .logo { margin-bottom: 15px; }
+    .footer-links p { color: var(--muted); font-size: .95rem; }
+    .legal { display: flex; flex-wrap: wrap; gap: 14px 28px; margin-top: 58px; padding: 26px 0 12px; border-top: 1px solid var(--line); font-size: .85rem; color: #9d9d9d; }
+    .legal span { margin-right: auto; }
+    dialog {
+      --inset: clamp(21px,3vw,32px);
+      width: min(540px,100% - 32px);
+      border: 1px solid #393939;
+      background: #161616;
+      border-radius: 22px;
+      padding: 0 var(--inset) var(--inset);
+      color: #fff;
+      box-shadow: 0 24px 100px #0008;
+      max-height: calc(100dvh - 32px);
+      overscroll-behavior: contain;
+      scroll-padding-top: 90px;
+    }
+    dialog::backdrop { background: #000a; backdrop-filter: blur(12px); }
+    body:has(dialog[open]) { overflow: hidden; }
+    dialog h2 { font-size: 1.45rem; }
+    dialog .close { display: grid; place-items: center; width: 40px; height: 40px; color: #aaa; border-radius: 50%; }
+    dialog .close:hover { background: #333; color: white; }
+    dialog p { color: #aaa; font-size: .93rem; line-height: 1.7; margin-top: 12px; }
+    dialog .install-heading {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: #161616;
+      flex-wrap: nowrap;
+      padding: 16px 0 8px;
+    }
+    dialog .install-heading .close { flex: none; }
+    #copy-example { min-width: 10.2rem; }
+    #product-dialog h3 { margin: 18px 0 12px; font-size: 1.15rem; color: #b5ead9; }
+    #product-dialog dl { margin: 0; }
+    #product-dialog dt { border-top: 1px solid #333; padding-top: 14px; margin-top: 14px; }
+    #product-dialog dd { margin: 5px 0 0; color: #bbb; font-size: .94rem; line-height: 1.7; }
+    #product-dialog .example-task { color: #f4f4f4; background: #0d0d0d; padding: 14px 16px; border-radius: 12px; margin-top: 20px; }
+    #instruction {
+      width: 100%;
+      height: min(320px,42dvh);
+      margin-top: 21px;
+      padding: 15px;
+      resize: vertical;
+      line-height: 1.75;
+      background: #0d0d0d;
+      border: 1px solid #383838;
+      border-radius: 12px;
+      color: #f1f1f1;
+    }
+    #choices { margin-top: 20px; }
+    #choices button { display: block; width: 100%; padding: 16px 0; text-align: left; line-height: 1.5; border-top: 1px solid #343434; }
+    #choices button:hover { color: #ffde64; }
+    #choices button span { display: block; color: #aaa; font-size: .9rem; margin-top: 6px; }
+    .entrance header [data-enter], .entrance .section-one [data-enter], .entrance .section-one .hl-line,
+    .entrance-s2 .section-two [data-enter], .entrance-s2 .section-two .hl-line { opacity: 0; }
+    .entrance .section-one .hl-mask, .entrance-s2 .section-two .hl-mask { overflow: hidden; }
+    @media (max-width: 1024px) {
+      .topbar { grid-template-columns: 1fr auto; }
+      .topbar nav, .topbar .cta { display: none; }
+      .burger {
+        position: relative;
+        z-index: 12;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 44px;
+        height: 44px;
+        margin-right: -8px;
+      }
+      .burger span {
+        width: 24px;
+        height: 1px;
+        background: #fafafa;
+        transition: transform .32s cubic-bezier(.22,1,.36,1), opacity .25s ease;
+      }
+      .burger[aria-expanded="true"] span:first-child { transform: translateY(7px) rotate(45deg); }
+      .burger[aria-expanded="true"] span:nth-child(2) { opacity: 0; }
+      .burger[aria-expanded="true"] span:last-child { transform: translateY(-7px) rotate(-45deg); }
+      .nav-overlay {
+        position: fixed;
+        inset: 0;
+        height: 100dvh;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: max(74px, env(safe-area-inset-top)) clamp(24px,6vw,72px) max(28px,env(safe-area-inset-bottom));
+        background:
+          radial-gradient(70% 50% at 0 0,rgba(255,212,0,.065),transparent),
+          radial-gradient(75% 62% at 100% 100%,rgba(120,208,205,.11),transparent),
+          linear-gradient(155deg,rgba(12,12,12,.91),rgba(12,12,12,.96));
+        backdrop-filter: blur(22px) saturate(120%);
+        -webkit-backdrop-filter: blur(22px) saturate(120%);
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity .34s, visibility 0s .34s;
+      }
+      .nav-overlay:not(.open) { pointer-events: none; }
+      .nav-overlay.open { opacity: 1; visibility: visible; transition-delay: 0s; }
+      .overlay-links {
+        display: flex;
+        flex-direction: column;
+        gap: clamp(16px,4vh,40px);
+        margin-block: auto;
+        padding-block: 12px 40px;
+      }
+      .overlay-links li {
+        opacity: 0;
+        transform: translateY(16px);
+        transition: transform .55s cubic-bezier(.22,1,.36,1), opacity .42s cubic-bezier(.22,1,.36,1);
+      }
+      .open .overlay-links li { opacity: 1; transform: none; }
+      .open .overlay-links li:first-child { transition-delay: .08s; }
+      .open .overlay-links li:nth-child(2) { transition-delay: .14s; }
+      .open .overlay-links li:nth-child(3) { transition-delay: .20s; }
+      .open .overlay-links li:nth-child(4) { transition-delay: .26s; }
+      .overlay-links a {
+        position: relative;
+        display: inline-block;
+        font-size: clamp(2rem,9vw,3.4rem);
+        font-weight: 500;
+      }
+      .overlay-links a::after {
+        content: "";
+        position: absolute;
+        inset: auto 0 -5px;
+        height: 2px;
+        background: var(--grad);
+        transform: scaleX(0);
+        transform-origin: left;
+        transition: transform .35s cubic-bezier(.22,1,.36,1);
+      }
+      .overlay-links a:is(:hover,:focus-visible)::after { transform: scaleX(1); }
+      .overlay-actions::before { content: ""; display: block; height: 2px; background: var(--grad); margin-bottom: 24px; }
+      .overlay-actions .cta { width: 100%; min-height: 52px; }
+      .split { grid-template-columns: 31% minmax(0,1fr); gap: 6%; }
+      .brands { gap: 4.5vw; }
+      .footer-links { grid-template-columns: 1.4fr 1fr 1fr 1fr; }
+    }
+    @media (max-width: 760px) {
+      :root { --top: 64px; --side: 6vw; }
+      .split { grid-template-columns: minmax(0,1fr); gap: 40px; }
+      .split .summary { max-width: unset; }
+      .product-grid { grid-template-columns: minmax(0,1fr); }
+      .product-preview .visual::after { top: 8px; right: 8px; width: 26px; height: 26px; }
+      .product h3 { margin-top: 18px; }
+      .product p { font-size: .96rem; max-width: unset; margin-bottom: 12px; }
+      .center .summary { text-wrap: balance; }
+      .subtitle { font-size: .94rem; }
+      .brands { gap: 3vw; }
+      .brand { font-size: 15px; }
+      h1 { font-size: clamp(2rem,9.37vw,3.4rem); }
+      .hero { padding-block: 50px; }
+      .composer { min-height: 158px; }
+      .composer-shell { margin-top: 32px; }
+      .controls { gap: 8px; }
+      .generate { gap: .65em; font-size: .87rem; }
+      .wave { height: 56%; top: 24%; }
+      .panel { padding: 20px 12px; border-radius: 16px; }
+      .chat { padding: 16px 13px; border-radius: 12px; }
+      .live { font-size: .9rem; padding-bottom: 15px; }
+      .message { gap: 8px; margin-top: 16px; }
+      .avatar { width: 26px; height: 26px; }
+      .avatar .icon { width: 16px; }
+      .bubble { border-radius: 12px; padding: .79em .92em; font-size: .88rem; max-width: 85%; }
+      .inputbar { font-size: .85rem; margin-top: 24px; padding: 5px 5px 5px 14px; }
+      .inputbar .icon { width: 30px; height: 30px; }
+      .footer-links { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 32px 14px; }
+      .footer-links > div { grid-column: 1/-1; }
+      .footer-links nav a { font-size: .82rem; }
+      .legal { margin-top: 40px; }
+      .legal span { width: 100%; }
+      .tabs button { padding: .68em 1em; font-size: .9rem; }
+      .steps li { padding-left: 46px; }
+      .source-code { padding: 13px; }
+      .source-code pre { font-size: .8rem; line-height: 1.8; }
+      .block { padding-block: 64px; }
+      .section-two.block { padding-top: 22px; }
+    }
+    @media (max-width: 600px) {
+      .brands { display: grid; grid-template-columns: repeat(2,max-content); gap: 20px 10vw; }
+      .brand { font-size: clamp(.94rem,4.2vw,1.18rem); }
+      .subtitle br { display: none; }
+      .subtitle span { display: block; }
+      .tabs { gap: 4px; }
+      .tabs button { min-height: 42px; padding: .7em .73em; font-size: .83rem; }
+      .footer-links nav a { display: flex; align-items: center; min-height: 42px; }
+      .legal a { padding-block: 10px; }
+      .platforms, .cases { margin: 26px 0 22px; }
+      .chip { padding-inline: .9em; }
+      .generate .generate-label { display: none; }
+      .section-two .container { width: calc(100% - 28px); }
+      .summary { font-size: .96rem; }
+      .wave { inset: 21% auto auto 0; height: 54%; }
+      h2 { font-size: clamp(1.58rem,6.55vw,2.05rem); }
+      .footer-links nav a { word-break: keep-all; }
+    }
+    @media (max-width: 370px) {
+      :root { --control: 36px; }
+      .hero { padding-block: 36px; }
+      .subtitle { font-size: .86rem; }
+      .brands { padding-bottom: 26px; }
+      h1 { font-size: 8.9vw; }
+      .composer { padding: 13px; min-height: 147px; }
+      .chip { font-size: .8rem; padding: 0 .72em; }
+      .tabs button { font-size: .8rem; padding-inline: .5em; }
+      .footer-links { grid-template-columns: 1fr 1fr; }
+      .steps li { padding-left: 42px; }
+      .inputbar { font-size: .78rem; }
+      .actions { gap: 15px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+      [data-enter], .hl-line { opacity: 1 !important; transform: none !important; }
+      .composer-glow { opacity: .95 !important; clip-path: none !important; }
+    }
+  </style>
+</head>
+<body id="home">
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 21V3M4 11l8-8 8 8"/></symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M5 19 19 5M7 5h12v12"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12M6 10l6 6 6-6M4 16v4h16v-4"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M8 8h12v13H8zM15 5V3H4v13h1"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5zM13 2v6h6M9 13h6M9 17h4"/></symbol>
+    <symbol id="i-person" viewBox="0 0 24 24"><path d="M4 21a8 6 0 0 1 16 0M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"/></symbol>
+    <symbol id="i-idea" viewBox="0 0 24 24"><path d="M8.8 16.2c0-2.3-3.4-3.4-3.4-7.3a6.6 6.6 0 1 1 13.2 0c0 3.9-3.4 5-3.4 7.3H8.8Zm.4 3h5.6m-4.1 2.6h2.6M10 10l2 2 2-2M12 12v4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M6.5 12l3.6 3.6 7.4-7.4M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0Z"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 16 17 3l4 4L8 20l-5 1ZM14 6l4 4"/></symbol>
+    <symbol id="sun" viewBox="0 0 52 52">
+      <g class="rays" stroke="#f4f4f4" stroke-width="1.4" stroke-linecap="round"></g>
+      <circle cx="26" cy="26" r="7.4" fill="#fbfbfb"/>
+    </symbol>
+  </svg>
+  <header>
+    <div class="topbar">
+      <a class="logo" href="#home" aria-label="MoMo 首页" data-enter>
+        <svg viewBox="0 0 52 52" aria-hidden="true"><use href="#sun"/></svg>MoMo
+      </a>
+      <nav aria-label="主导航">
+        <ul class="nav-links">
+          <li data-enter><a href="#products">产品介绍</a></li>
+          <li data-enter><a href="#features">应用场景</a></li>
+          <li data-enter><a href="#guide">快速上手</a></li>
+          <li data-enter><a href="#faq">常见问题</a></li>
+        </ul>
+      </nav>
+      <a class="cta" href="#download" data-enter><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>获取 MoMo</a>
+      <button class="burger" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="navOverlay" data-enter>
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+    <nav class="nav-overlay" id="navOverlay" aria-label="移动导航" inert>
+      <ul class="overlay-links"></ul>
+      <div class="overlay-actions"></div>
+    </nav>
+  </header>
+  <main>
+    <section class="section-one" aria-labelledby="hero-title">
+      <svg class="wave" viewBox="0 0 1440 620" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="ribbon">
+            <stop stop-color="#edc950"/>
+            <stop offset=".21" stop-color="#fce68c" stop-opacity=".24"/>
+            <stop offset=".34" stop-color="#ffce33" stop-opacity="0"/>
+            <stop offset=".66" stop-color="#62ccb7" stop-opacity="0"/>
+            <stop offset=".83" stop-color="#6edacc" stop-opacity=".42"/>
+            <stop offset="1" stop-color="#67babc"/>
+          </linearGradient>
+        </defs>
+        <g id="wave-lines" stroke="url(#ribbon)" fill="none"></g>
+      </svg>
+      <div class="page">
+        <div class="hero">
+          <h1 id="hero-title">
+            <span class="hl-mask"><span class="hl-line">说出你的目标</span></span>
+            <span class="hl-mask"><span class="hl-line">让 AI 团队分头行动</span></span>
+          </h1>
+          <p class="subtitle" data-enter><span>把调研、编程和创作交给不同的助手。</span><br><span>MoMo 记住项目进度，下次接着做。</span></p>
+          <div class="composer-shell" data-enter>
+            <form class="composer" id="planner">
+              <span class="composer-glow" data-enter></span>
+              <textarea class="placeholder" maxlength="1000" rows="2" aria-label="描述目标，生成团队任务指令" placeholder="输入目标，试试「把用户反馈整理成周报」" data-enter></textarea>
+              <div class="controls">
+                <button type="button" id="examples" class="chip" aria-haspopup="dialog" data-enter><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>任务示例</button>
+                <button type="button" id="review" class="chip" aria-pressed="false" data-enter>
+                  <svg class="icon" aria-hidden="true"><use href="#i-idea"/></svg><span>加入复核</span>
+                </button>
+                <button class="generate" type="submit" aria-label="生成任务指令" aria-haspopup="dialog" data-enter>
+                  <span class="generate-label">生成指令</span>
+                  <span class="send"><span class="send-inner"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></span></span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <ul class="brands" aria-label="MoMo 产品">
+          <li data-enter><a class="brand" href="#agent">
+            <svg id="mark-agent" viewBox="0 0 36 36"  fill="none" stroke="currentColor" stroke-width="2.65" stroke-linejoin="round" aria-hidden="true">
+              <path d="m18 2 14 8v16l-14 8-14-8V10L18 2Zm0 16 14-8m-14 8L4 10m14 8v16"/>
+              <path d="M11 6v16l14 8M11 22l14-8V6"/>
+            </svg>
+            MoMo agent
+          </a></li>
+          <li data-enter><a class="brand" href="#bot">
+            <svg id="mark-bot" viewBox="0 0 36 36"  fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M14.4 5.3a3.6 3.6 0 1 1 5.1 3.2v2.3h2.8A10.7 10.7 0 0 1 33 21.5 10.7 10.7 0 0 1 22.3 32H13.7A10.7 10.7 0 0 1 3 21.5a10.7 10.7 0 0 1 10.7-10.7h2.8V8.5a3.6 3.6 0 0 1-2.1-3.2ZM11 19.9v3a2.35 2.35 0 0 0 4.7 0v-3a2.35 2.35 0 0 0-4.7 0Zm9.3 0v3a2.35 2.35 0 0 0 4.7 0v-3a2.35 2.35 0 0 0-4.7 0Z"/>
+            </svg>
+            MoMo bot
+          </a></li>
+          <li data-enter><a class="brand" href="#flow">
+            <svg id="mark-flow" viewBox="0 0 36 36"  fill="currentColor" aria-hidden="true">
+              <path d="M16.7 2.7a3 3 0 0 1 2.6 0l14.4 7a1.4 1.4 0 0 1 0 2.6l-14.4 7a3 3 0 0 1-2.6 0l-14.4-7a1.4 1.4 0 0 1 0-2.6Z"/>
+              <path id="layer" d="m5.5 16.2 11.2 5.5a3 3 0 0 0 2.6 0l11.2-5.5 3.2 1.6a1.4 1.4 0 0 1 0 2.5l-14.4 7a3 3 0 0 1-2.6 0l-14.4-7a1.4 1.4 0 0 1 0-2.5Z"/>
+              <use href="#layer" y="7.7"/>
+            </svg>
+            MoMo Flow
+          </a></li>
+          <li data-enter><a class="brand" href="#go">
+            <svg id="mark-go" viewBox="0 0 36 36"  fill="none" stroke="currentColor" stroke-width="3.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 16v4m6-10v16M15 4v28m6-20v12m6-16v20m6-13v6"/>
+            </svg>
+            MoMo Go
+          </a></li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="products" class="container block divider" aria-labelledby="products-title">
+      <div class="center">
+        <h2 id="products-title">一个工作台，四种工作方式</h2>
+        <p class="summary">独立推进一个项目，或让不同的助手加入你的工作。</p>
+      </div>
+      <div class="product-grid">
+        <article class="product" id="agent">
+          <a class="product-preview" href="#agent-guide" aria-haspopup="dialog" aria-label="查看发布说明示例">
+            <div class="visual agent-art" aria-hidden="true">
+              <div class="task">
+                <strong><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>准备本次版本的发布说明</strong>
+                <ul>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>对比上次发布后的提交记录</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>归纳新增功能和修复的问题</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>将说明保存到项目文件夹</li>
+                </ul>
+                <div class="file"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>发布说明.md <span>已保存</span></div>
+              </div>
+            </div>
+            <h3><svg aria-hidden="true" viewBox="0 0 36 36"><use href="#mark-agent"/></svg>MoMo agent</h3>
+            <p>项目有自己的工作区。让助手读文件、写代码、跑测试，再打开 Git 面板逐项检查改动。需要帮手时，可以把一部分工作交给 Bot。</p>
+          </a>
+          <a class="text-link" href="#agent-guide">了解如何切换模式 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </article>
+        <article class="product" id="bot">
+          <a class="product-preview" href="#features" aria-haspopup="dialog" aria-label="查看小组分工">
+            <div class="visual bot-art" aria-hidden="true">
+              <svg viewBox="0 0 560 330" class="network" fill="none">
+                <g stroke="#b5ece3" opacity=".14" stroke-dasharray="3 5">
+                  <circle cx="280" cy="158" r="108"/><circle cx="280" cy="158" r="166"/><circle cx="280" cy="158" r="232"/>
+                </g>
+                <path d="M106 108C228 108 161 159 280 159S348 80 458 80M280 159C375 159 295 253 420 253" stroke="#83c5b7" stroke-width="1.5"/>
+                <g fill="#cef4ee"><circle cx="192" cy="131" r="3"/><circle cx="374" cy="117" r="3"/><circle cx="337" cy="201" r="3"/></g>
+              </svg>
+              <span class="person chief"><svg viewBox="0 0 36 36"><use href="#mark-bot"/></svg>Chief</span>
+              <span class="person research"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>调研助手</span>
+              <span class="person writer"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg>内容编辑</span>
+              <span class="person reviewer"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>审核助手</span>
+            </div>
+            <h3><svg aria-hidden="true" viewBox="0 0 36 36"><use href="#mark-bot"/></svg>MoMo bot</h3>
+            <p>给每个助手设置不同的职责、模型和权限。让 Chief 在群聊里分派工作，随时追问某位成员，再把每周都要做的事设为定时任务。</p>
+          </a>
+          <a class="text-link" href="#features">看看团队如何协作 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </article>
+        <article class="product" id="flow">
+          <a class="product-preview" href="#flow-guide" aria-haspopup="dialog" aria-label="查看完整分镜">
+            <div class="visual flow-art" aria-hidden="true">
+              <div class="frames">
+                <div class="shot">
+                  <svg viewBox="0 0 220 148">
+                    <defs>
+                      <linearGradient id="morning" x2="0" y2="1">
+                        <stop stop-color="#82bcbf"/><stop offset=".57" stop-color="#ffe7ad"/><stop offset="1" stop-color="#ffb464"/>
+                      </linearGradient>
+                      <linearGradient id="gold" x2="0" y2="1">
+                        <stop stop-color="#ed8540"/><stop offset=".53" stop-color="#ffc773"/><stop offset="1" stop-color="#bd6040"/>
+                      </linearGradient>
+                      <path id="peaks" d="M0 95 24 83 35 85 68 62 89 81 110 87 130 85 170 63 187 76 220 52V148H0Z"/>
+                      <path id="hills" d="M0 77Q44 87 74 102T163 93L220 66V148H0Z"/>
+                      <path id="birds" d="M0 0q5-2 8 3 2-5 7-5M20 7q4-2 6 2 1-4 6-4" stroke="#3d342c" fill="none" stroke-width="1.6"/>
+                    </defs>
+                    <rect width="220" height="148" fill="url(#morning)"/>
+                    <circle cx="134" cy="81" r="18" fill="#fff4db"/>
+                    <use href="#peaks" fill="#777c69"/>
+                    <use href="#hills" fill="#334949"/>
+                    <use href="#birds" x="146" y="52"/>
+                  </svg>
+                  远景 · 山谷初醒
+                </div>
+                <div class="shot">
+                  <svg viewBox="0 0 220 148">
+                    <rect width="220" height="148" fill="url(#gold)"/>
+                    <circle cx="105" cy="70" r="40" fill="#ffefbb"/>
+                    <use href="#peaks" fill="#bf6837" transform="translate(0 16)"/>
+                    <path d="M0 63 22 73 45 72 83 103 121 109 164 90 180 80 195 84 220 71V148H0Z" fill="#864328"/>
+                    <path d="M0 70Q43 90 66 108Q97 123 138 108L189 86 220 93V148H0Z" fill="#512a1f"/>
+                    <path d="M0 114 68 119 85 115 129 120 178 110 220 96V148H0Z" fill="#261c1a"/>
+                    <use href="#birds" x="49" y="36"/>
+                    <use href="#birds" x="150" y="64" transform="translate(0 -10)"/>
+                  </svg>
+                  中景 · 飞鸟越过山脊
+                </div>
+                <div class="shot">
+                  <svg viewBox="0 0 220 148">
+                    <rect width="220" height="148" fill="url(#morning)"/>
+                    <use href="#peaks" fill="#748f92" transform="translate(0 14)"/>
+                    <use href="#hills" fill="#3a5051"/>
+                    <path d="M35 44Q75 32 108 67 135 14 184 20 147 24 119 83L99 75Q64 39 35 44" fill="#263335"/>
+                  </svg>
+                  特写 · 掠过云层
+                </div>
+              </div>
+            </div>
+            <h3><svg aria-hidden="true" viewBox="0 0 36 36"><use href="#mark-flow"/></svg>MoMo Flow</h3>
+            <p>把故事拆成场景和镜头，在画布上编排剧本、角色和分镜。切回聊天讨论细节，再回到画布继续创作。</p>
+          </a>
+          <a class="text-link" href="#flow-guide">查看画布安装步骤 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </article>
+        <article class="product" id="go">
+          <a class="product-preview" href="#go-guide" aria-haspopup="dialog" aria-label="查看语音任务示例">
+            <div class="visual voice-art" aria-hidden="true">
+              <div class="voice-title">嘿，MoMo</div>
+              <svg class="voice" viewBox="0 0 560 330">
+                <defs>
+                  <linearGradient id="spectrum">
+                    <stop stop-color="#ffc83d" stop-opacity=".18"/><stop offset=".38" stop-color="#ffe670"/>
+                    <stop offset=".63" stop-color="#89e9d6"/><stop offset="1" stop-color="#54c1c4" stop-opacity=".16"/>
+                  </linearGradient>
+                </defs>
+                <path id="sound" stroke="url(#spectrum)" stroke-linecap="round" stroke-width="3.6"/>
+              </svg>
+              <div class="voice-caption">「帮我把屏幕上的表格整理成清单」</div>
+            </div>
+            <h3><svg aria-hidden="true" viewBox="0 0 36 36"><use href="#mark-go"/></svg>MoMo Go</h3>
+            <p>在 Windows x64 上按住快捷键说话，或开启「嘿，MoMo」语音唤醒。让助手结合当前屏幕理解指令，按你的授权操作电脑。</p>
+          </a>
+          <a class="text-link" href="#go-guide">查看语音唤醒设置 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </article>
+      </div>
+    </section>
+
+    <section class="section-two block" id="features" aria-labelledby="demo-title">
+      <div class="container">
+        <div class="center">
+          <h2 id="demo-title"><span class="hl-mask"><span class="hl-line">看看团队如何分工</span></span></h2>
+          <p class="summary subhead" data-enter>选一个场景，把示例指令带到自己的群聊。</p>
+        </div>
+        <div class="tabs cases" role="group" aria-label="应用场景">
+          <button aria-pressed="true">用户反馈</button>
+          <button aria-pressed="false">资料调研</button>
+          <button aria-pressed="false">开发排错</button>
+          <button aria-pressed="false">短片策划</button>
+        </div>
+        <div class="panel">
+          <div class="chat">
+            <div class="live" data-enter><span id="team">产品小组</span><span>群聊示例</span></div>
+            <ol aria-live="polite" aria-label="示例对话">
+              <li class="message user" data-enter>
+                <div class="bubble" id="request"></div>
+                <span class="avatar" aria-label="你"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg></span>
+              </li>
+              <li class="message" data-enter>
+                <span class="avatar"></span>
+                <div class="bubble"><span class="speaker">Chief</span>我来安排分工，最后汇总给你。<ul id="roles"></ul></div>
+              </li>
+              <li class="message user" data-enter>
+                <div class="bubble" id="followup"></div>
+                <span class="avatar" aria-label="你"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg></span>
+              </li>
+              <li class="message" data-enter>
+                <span class="avatar"></span>
+                <div class="bubble"><span class="speaker">Chief</span><span id="result"></span></div>
+              </li>
+            </ol>
+            <button type="button" class="inputbar" aria-haspopup="dialog" data-enter>使用这条团队任务指令 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="guide" class="container block divider split" aria-labelledby="guide-title">
+      <div>
+        <h2 id="guide-title">快速上手</h2>
+        <p class="summary">第一次打开 MoMo，从和团队总管 Chief 的一段对话开始。</p>
+        <a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/README.zh.md" class="text-link">阅读完整使用指南 <svg class="icon" aria-hidden="true"><use href="#i-exit"/></svg></a>
+      </div>
+      <ol class="steps">
+        <li>
+          <a href="#download">
+            <h3>选择运行方式</h3>
+            <p>工作区、画布和语音助手都可以在桌面端使用。想让团队在 NAS 或 Linux 服务器上持续运行，可以通过 Docker 部署网页版。<span>选择适合你的版本</span></p>
+          </a>
+        </li>
+        <li>
+          <a href="#connect-guide">
+            <h3>连接模型</h3>
+            <p>在「设置 → 模型 → 服务商」中连接模型，然后给 Chief 发一条测试消息。<span>查看配置步骤</span></p>
+          </a>
+        </li>
+        <li>
+          <a href="#features">
+            <h3>给团队安排第一项任务</h3>
+            <p>试着告诉 Chief「帮我建一个调研小组，让一位助手收集资料，另一位核对来源」。再从<span>应用场景</span>中复制任务指令，发到群聊。</p>
+          </a>
+        </li>
+      </ol>
+    </section>
+
+    <section class="access block" id="download" aria-labelledby="download-title">
+      <div class="container">
+        <div class="center">
+          <h2 id="download-title">获取 MoMo</h2>
+          <p class="summary">在电脑上运行桌面端，或在自己的服务器上部署。</p>
+        </div>
+        <div class="tabs platforms" role="group" aria-label="选择运行平台">
+          <button data-platform="win" aria-pressed="true">Windows</button>
+          <button data-platform="mac" aria-pressed="false">macOS</button>
+          <button data-platform="linux" aria-pressed="false">Linux</button>
+          <button data-platform="docker" aria-pressed="false">Docker</button>
+        </div>
+        <div class="installer">
+          <div class="install-heading">
+            <h3 id="install-title">Windows 桌面端</h3>
+            <button id="check" class="subtle" type="button" aria-controls="release-status release-files">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg><span>检查安装包</span>
+            </button>
+          </div>
+          <p role="status" id="release-status"></p>
+          <div id="release-files"></div>
+          <p id="requirements"></p>
+          <div class="source-code">
+            <div class="install-heading"><span id="terminal"></span><button class="copy" data-copy="commands"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>复制命令</span></button></div>
+            <pre id="commands" tabindex="0"></pre>
+          </div>
+          <p id="install-note"></p>
+          <div class="actions">
+            <a href="https://github.com/OneWhitepaper/ds-mono-bot" id="source" class="cta">查看项目源码 <svg class="icon" aria-hidden="true"><use href="#i-exit"/></svg></a>
+            <a href="https://github.com/OneWhitepaper/ds-mono-bot/releases" id="release-link" class="text-link">版本发布记录 <svg class="icon" aria-hidden="true"><use href="#i-exit"/></svg></a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="container block split" aria-labelledby="faq-title">
+      <div>
+        <h2 id="faq-title">常见问题</h2>
+        <p class="summary">了解模型费用、数据存储和各项功能的使用条件。</p>
+        <a href="https://github.com/OneWhitepaper/ds-mono-bot/issues" class="text-link">查看和反馈问题 <svg class="icon" aria-hidden="true"><use href="#i-exit"/></svg></a>
+      </div>
+      <div>
+        <details id="agent-guide">
+          <summary>如何在 MoMo agent 和 MoMo bot 之间切换？</summary>
+          <p>打开桌面端「设置 → 通用 → 模式」，选择 MoMo agent 模式，点击「新会话」即可单独处理一个项目。点击「返回 MoMo bot」可以回到原来的团队。两种模式共用模型和插件设置。</p>
+        </details>
+        <details id="connect-guide">
+          <summary>如何连接模型并确认配置生效？</summary>
+          <p>打开「设置 → 模型 → 服务商」，选择已有服务商，或点「添加服务商」。按提示登录或填写服务商提供的接口地址和密钥，保存后在「Bot 模型」里给 Chief 选一个可用模型。返回 Chief 私聊发送「请回复收到」。如果请求失败，先确认账号可用、接口地址正确，以及账号能调用所选模型。</p>
+        </details>
+        <details id="models">
+          <summary>使用 MoMo 需要付费吗？</summary>
+          <p>MoMo bot 的核心代码以 <a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/LICENSE">Apache 2.0</a> 许可开放。模型调用、语音识别、图片生成等服务可能单独收费，取决于你选择的服务商和账号。可在「设置 → 用量」里查看模型用量。</p>
+        </details>
+        <details id="privacy">
+          <summary>我的对话和工作文件保存在哪里？</summary>
+          <p>桌面端将团队、会话、记忆和工作文件保存在本机所选目录。使用远程模型时，请求所需的内容会发送给你配置的服务商。搜索、语音、连接器和插件也可能访问各自的服务。<a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/PRIVACY.md">查看隐私说明</a></p>
+        </details>
+        <details id="flow-guide">
+          <summary>怎么在桌面端打开 MoMo Flow？</summary>
+          <p>在「插件 → 发现」中找到 MoMo Flow，点击安装。安装后从侧边栏进入画布，项目和设置随当前 MoMo 账号保存。卸载插件后可以重新安装并继续使用原有项目。</p>
+        </details>
+        <details id="go-guide">
+          <summary>怎么打开「嘿，MoMo」语音唤醒？</summary>
+          <p>在 Windows x64 桌面端打开 MoMo Go，按向导配置语音服务和麦克风。在语音设置里打开「嘿，MoMo」，让助手保持运行。唤醒词由本机检测，每次唤醒接收一条指令，后续语音识别使用你选定的服务。</p>
+        </details>
+        <details id="schedule">
+          <summary>电脑关机后，定时任务还会运行吗？</summary>
+          <p>定时执行需要运行 MoMo 的设备保持在线。可以在聊天里输入 <code>/scheduled-task</code> 管理定时任务。需要全天候运行时，可把相应的团队和任务配置到常开的 NAS 或服务器上。<a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/docker/README.md">查看部署指南</a></p>
+        </details>
+        <details id="remote">
+          <summary>可以从手机访问电脑上的团队吗？</summary>
+          <p>可以。先<a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/link/README.md">部署可信的中继服务</a>，再打开桌面端「设置 → 连接 → 手机」，配置中继地址并显示配对码。用<a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/mobile/README.md">手机端</a>扫码配对，或在配置了网页客户端的中继上通过浏览器配对。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-links">
+        <div>
+          <a class="logo" href="#home" aria-label="返回首页"><svg viewBox="0 0 52 52" aria-hidden="true"><use href="#sun"/></svg>MoMo</a>
+          <p>你的 AI 团队工作台</p>
+        </div>
+        <nav aria-label="产品">
+          <h3>产品</h3>
+          <a href="#agent">MoMo agent</a>
+          <a href="#bot">MoMo bot</a>
+          <a href="#flow">MoMo Flow</a>
+          <a href="#go">MoMo Go</a>
+        </nav>
+        <nav aria-label="资源">
+          <h3>资源</h3>
+          <a href="#download">获取 MoMo</a>
+          <a href="#guide">快速上手</a>
+          <a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/README.zh.md">使用文档</a>
+          <a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/docker/README.md">私有部署</a>
+        </nav>
+        <nav aria-label="社区">
+          <h3>社区</h3>
+          <a href="https://github.com/OneWhitepaper/ds-mono-bot">GitHub</a>
+          <a href="https://github.com/OneWhitepaper/ds-mono-bot/releases">版本发布</a>
+          <a href="https://github.com/OneWhitepaper/ds-mono-bot/issues">问题反馈</a>
+          <a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/CONTRIBUTING.zh.md">参与开发</a>
+        </nav>
+      </div>
+      <div class="legal">
+        <span>© 2026 MoMo bot contributors</span>
+        <a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/PRIVACY.md">隐私说明</a>
+        <a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/SECURITY_MODEL.md">安全模型</a>
+        <a href="https://github.com/OneWhitepaper/ds-mono-bot/blob/main/LICENSE">开源许可</a>
+        <a href="#home">回到顶部 ↑</a>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="product-dialog" aria-labelledby="product-name">
+    <div class="install-heading">
+      <h2 id="product-name"></h2>
+      <button class="close" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <section id="agent-example" hidden>
+      <h3>发布说明.md · 示例节选</h3>
+      <dl>
+        <dt>新增功能</dt>
+        <dd>在项目会话中把调研交给团队成员。进度、追问和最终结果都会回到发起任务的会话。</dd>
+        <dt>使用方式</dt>
+        <dd>进入项目工作区，选择要协作的公开 Bot，描述任务和交付标准，在收件箱查看进展。</dd>
+      </dl>
+      <p class="example-task">请对比上个版本以来的提交，按新增功能、修复和使用方式整理发布说明，标出需要核实的内容，保存为发布说明.md。</p>
+    </section>
+    <section id="bot-example" hidden>
+      <h3>调研小组 · 分工示例</h3>
+      <dl>
+        <dt>Chief</dt><dd>确认范围，安排成员并汇总结果。</dd>
+        <dt>调研助手</dt><dd>查找原始资料，整理引用和发布日期。</dd>
+        <dt>内容编辑</dt><dd>把发现写成一页简报，列出不同方案的优缺点。</dd>
+        <dt>审核助手</dt><dd>回到原文核对数据和结论，标记证据不足的判断。</dd>
+      </dl>
+      <p class="example-task">帮我建一个调研小组。请调研助手整理资料，内容编辑撰写一页简报，审核助手核对来源，再由 Chief 汇总。先向我确认调研主题和截止时间。</p>
+    </section>
+    <section id="flow-example" hidden>
+      <h3>清晨的山谷 · 15 秒分镜</h3>
+      <dl>
+        <dt>0–5 秒　山谷初醒</dt><dd>远景缓慢推进，薄雾沿着山坡散开，保留风声。</dd>
+        <dt>5–11 秒　越过山脊</dt><dd>中景横移跟拍，飞鸟掠过朝阳，翅膀短暂遮住光线。</dd>
+        <dt>11–15 秒　掠过云层</dt><dd>特写羽毛上的光，镜头随飞鸟向上，画面渐亮。</dd>
+      </dl>
+      <p class="example-task">为「清晨的山谷」做一支 15 秒无旁白短片。用一只飞鸟串起山谷远景、山脊跟拍和翅膀特写，列出每个镜头的时长、运镜、光线和声音。</p>
+    </section>
+    <section id="go-example" hidden>
+      <h3>用语音整理屏幕上的表格</h3>
+      <dl>
+        <dt>打开 MoMo Go</dt><dd>在 Windows x64 桌面端连接模型，选好麦克风，打开需要处理的表格。</dd>
+        <dt>说出指令</dt><dd>按住语音快捷键，或启用唤醒词后说「嘿，MoMo」。等助手进入聆听状态，再说下面的指令。</dd>
+      </dl>
+      <p class="example-task">帮我把屏幕上的表格整理成一份待办清单，按截止时间排序。把缺少负责人或时间的条目列出来，先给我预览。</p>
+    </section>
+    <div class="actions">
+      <button class="cta" id="copy-example" data-copy="example-task">
+        <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>复制示例指令</span>
+      </button>
+      <a class="text-link" id="product-guide" href="#guide">快速上手</a>
+    </div>
+  </dialog>
+  <dialog id="examples-dialog" aria-labelledby="examples-title">
+    <div class="install-heading">
+      <h2 id="examples-title">选择任务示例</h2>
+      <button class="close" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div id="choices"></div>
+  </dialog>
+  <dialog id="plan-dialog" aria-labelledby="plan-title">
+    <div class="install-heading">
+      <h2 id="plan-title">团队任务指令</h2>
+      <button class="close" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <p>按本地模板整理。可以直接编辑，复制后发给 MoMo 里的 Chief 执行。</p>
+    <textarea id="instruction" aria-label="编辑任务指令"></textarea>
+    <div class="actions">
+      <button class="cta" data-copy="instruction"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>复制指令</span></button>
+      <a class="text-link" href="#download">获取 MoMo <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    </div>
+  </dialog>
+  <script>
+    const rays = document.querySelector('.rays');
+    for (let i = 0; i < 24; i++) {
+      const angle = -Math.PI / 2 + i * Math.PI / 12;
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      line.setAttribute('x1', 26 + 10.4 * Math.cos(angle));
+      line.setAttribute('y1', 26 + 10.4 * Math.sin(angle));
+      line.setAttribute('x2', 26 + 22.6 * Math.cos(angle));
+      line.setAttribute('y2', 26 + 22.6 * Math.sin(angle));
+      rays.append(line);
+    }
+
+    const burger = document.querySelector('.burger');
+    const overlay = document.querySelector('#navOverlay');
+    const mobileNav = matchMedia('(max-width: 1024px)');
+    const overlayLinks = overlay.querySelector('.overlay-links');
+    for (const link of document.querySelectorAll('.nav-links a')) {
+      const item = document.createElement('li');
+      item.append(link.cloneNode(true));
+      overlayLinks.append(item);
+    }
+    const download = document.querySelector('.topbar .cta').cloneNode(true);
+    download.removeAttribute('data-enter');
+    overlay.querySelector('.overlay-actions').append(download);
+
+    function setMenu(open) {
+      burger.setAttribute('aria-expanded', String(open));
+      burger.setAttribute('aria-label', open ? '关闭导航' : '打开导航');
+      document.body.classList.toggle('menu-open', open);
+      overlay.classList.toggle('open', open);
+      overlay.inert = !open;
+      for (const item of document.querySelectorAll('.topbar .logo, main, .site-footer')) {
+        item.inert = open;
+      }
+      if (open) overlayLinks.querySelector('a').focus({ preventScroll: true });
+    }
+
+    burger.addEventListener('click', () => setMenu(overlay.inert));
+    overlay.addEventListener('click', event => {
+      if (event.target.closest('a')) setMenu(false);
+    });
+    document.addEventListener('keydown', event => {
+      if (overlay.inert) return;
+      if (event.key === 'Escape') {
+        setMenu(false);
+        burger.focus({ preventScroll: true });
+      }
+      if (event.key === 'Tab' && event.shiftKey && document.activeElement === burger) {
+        event.preventDefault();
+        download.focus();
+      } else if (event.key === 'Tab' && !event.shiftKey && document.activeElement === download) {
+        event.preventDefault();
+        burger.focus();
+      }
+    });
+    mobileNav.addEventListener('change', () => {
+      if (!mobileNav.matches && !overlay.inert) setMenu(false);
+    });
+
+    const byId = id => document.getElementById(id);
+
+    function drawArt() {
+      for (let i = 0; i < 54; i++) {
+        const t = i / 53;
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        line.setAttribute('d', [
+          'M-12', 94 + t * 354,
+          'C', 160, 80 + 620 * t, 218, 481 - 188 * t, 530, 418 + 16 * t,
+          'S', 914, 458, 1000, 411,
+          'C', 1170, 366 - t * 167, 1230, 570 + 33 * t, 1450, 162 + 263 * t
+        ].join(' '));
+        line.setAttribute('opacity', .16 + .54 * Math.pow(Math.sin(t * Math.PI), 3));
+        line.setAttribute('stroke-width', .94);
+        line.setAttribute('stroke-dasharray', i % 6 ? '1 3' : '1 1.5');
+        byId('wave-lines').append(line);
+      }
+
+      const bars = [];
+      for (let x = 4; x < 560; x += 7.5) {
+        const envelope = Math.pow(Math.sin(Math.PI * x / 560), 1.7);
+        const level = Math.abs(Math.sin(x / 32) * Math.cos(x / 12));
+        const amplitude = 2 + 76 * envelope * (.12 + .88 * level);
+        bars.push('M', x, 165 - amplitude, 'v', 2 * amplitude);
+      }
+      byId('sound').setAttribute('d', bars.join(' '));
+    }
+    drawArt();
+
+    const header = document.querySelector('header');
+    const navItems = [...document.querySelectorAll('.nav-links a')];
+    const sections = navItems.map(item => document.querySelector(item.hash));
+    function updateNav() {
+      header.classList.toggle('scrolled', scrollY > 12);
+      const y = header.clientHeight + Math.min(170, innerHeight / 3);
+      navItems.forEach((link, i) => {
+        const bounds = sections[i].getBoundingClientRect();
+        if (bounds.top <= y && bounds.bottom > y) link.setAttribute('aria-current','location');
+        else link.removeAttribute('aria-current');
+      });
+    }
+    window.addEventListener('scroll', updateNav, { passive: true });
+    window.addEventListener('resize', updateNav);
+    updateNav();
+
+    function revealQuestion(hash = location.hash) {
+      const target = byId(hash.slice(1));
+      if (target instanceof HTMLDetailsElement) target.open = true;
+      return target;
+    }
+    const productDialog = byId('product-dialog');
+    const productGuide = byId('product-guide');
+    function previewProduct(card) {
+      byId('product-name').textContent = card.querySelector('h3').textContent;
+      for (const example of productDialog.querySelectorAll('section')) {
+        example.hidden = example.id !== card.id + '-example';
+      }
+      const guide = card.querySelector('.text-link');
+      productGuide.href = guide.href;
+      productGuide.textContent = guide.textContent.trim() + ' →';
+      productDialog.showModal();
+      productDialog.scrollTop = 0;
+    }
+    document.querySelectorAll('a[href^="#"]').forEach(link => {
+      link.addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        if (link.classList.contains('product-preview')) {
+          event.preventDefault();
+          previewProduct(link.closest('.product'));
+          return;
+        }
+        link.closest('dialog')?.close();
+        const target = revealQuestion(link.hash);
+        if (location.hash === link.hash) {
+          event.preventDefault();
+          target.scrollIntoView();
+        }
+      });
+    });
+    addEventListener('hashchange', () => revealQuestion());
+    revealQuestion();
+
+    const scenarios = [
+      {
+        team: '产品小组',
+        match: /周报|用户反馈|工单|客诉/,
+        request: '把本周 128 条用户反馈整理成一页周报，明早开会用。',
+        roles: ['客服助手合并重复反馈，保留原文链接。', '数据助手统计每类问题影响的人数。', '测试助手复现高频问题，记录操作步骤。'],
+        followup: '先看影响使用的问题，哪一项最紧急？',
+        result: '登录超时。42 条相关反馈里，31 条来自新版 Windows 客户端。测试助手已复现问题，我把操作步骤和原始反馈放在了周报第一项。',
+        output: '按影响人数和严重程度排序，列出原始反馈、复现步骤和建议的下一步。'
+      },
+      {
+        team: '调研小组',
+        match: /调研|资料|竞品|研究|分析|比较/,
+        request: '比较这三套协作工具的资料，帮我们选一套适合远程团队的方案。',
+        roles: ['调研助手提取各方案的功能、定价和限制。', '分析助手按团队规模估算使用成本。', '审核助手回到原文核对条件和引用。'],
+        followup: '我们经常和外部设计师合作，重点看访客权限。',
+        result: '方案 A 支持按项目邀请访客，方案 B 的访客会占用付费席位。方案 C 的资料只写了内部成员权限，我已把访客政策列为待确认项。',
+        output: '用对照表呈现差异和来源，列出建议与仍需确认的条件。'
+      },
+      {
+        team: '研发小组',
+        match: /代码|测试|开发|报错|崩溃|修复|故障|重复提交|bug/i,
+        request: '帮我找到搜索框输入中文时，偶尔会重复提交的原因。',
+        roles: ['测试助手整理最短复现步骤。', '开发助手跟踪输入法事件和提交逻辑。', '审核助手检查不同输入方式的回归风险。'],
+        followup: '修复后，普通回车提交也要能用。',
+        result: '选词时的回车也触发了搜索。我在输入法合成期间跳过提交，已验证选词、正常回车和鼠标点击三条路径。改动已留在工作区供你检查。',
+        output: '列出复现步骤、原因、最小修改和回归结果。执行前确认工作区和允许的改动范围。'
+      },
+      {
+        team: '创作小组',
+        match: /剧本|分镜|短片|影片|视频|广告/,
+        request: '把「清晨的山谷」写成一支 15 秒短片的分镜脚本。',
+        roles: ['编剧设计开场、转折和结尾。', '分镜助手写出景别、运镜和每镜时长。', '审核助手核对角色、光线和场景衔接。'],
+        followup: '全程不要旁白，让一只飞鸟串起三个镜头。',
+        result: '前 5 秒用远景拍晨雾，中间 6 秒跟随飞鸟越过山脊，最后 4 秒切到翅膀掠过云层的特写。分镜表已标好光线和转场，可以带到 Flow 画布继续创作。',
+        output: '生成分镜表，标注镜头时长、画面、镜头运动和声音设计。'
+      }
+    ];
+    const caseButtons = [...document.querySelectorAll('.cases button')];
+    const planner = byId('planner');
+    const goal = planner.querySelector('textarea');
+    const review = byId('review');
+    let currentCase = scenarios[0];
+
+    function showCase(index) {
+      currentCase = scenarios[index];
+      caseButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
+      for (const name of ['team','request','followup','result']) byId(name).textContent = currentCase[name];
+      const list = currentCase.roles.map(role => {
+        const item = document.createElement('li');
+        item.textContent = role;
+        return item;
+      });
+      byId('roles').replaceChildren(...list);
+    }
+    caseButtons.forEach((button, index) => {
+      button.addEventListener('click', () => {
+        showCase(index);
+        const chat = document.querySelector('.chat');
+        if (chat.getBoundingClientRect().top > innerHeight - 140) {
+          document.querySelector('.cases').scrollIntoView();
+        }
+      });
+      const option = document.createElement('button');
+      const description = document.createElement('span');
+      description.textContent = scenarios[index].request;
+      option.append(button.textContent,description);
+      option.addEventListener('click', () => {
+        byId('examples-dialog').close();
+        goal.value = scenarios[index].request;
+        goal.focus();
+      });
+      byId('choices').append(option);
+    });
+    showCase(0);
+
+    for (const dialog of document.querySelectorAll('dialog')) {
+      dialog.querySelector('.close').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('click', event => {
+        if (event.target !== dialog) return;
+        const { left, right, top, bottom } = dialog.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+          dialog.close();
+        }
+      });
+    }
+    planner.addEventListener('click', event => {
+      if (!event.target.closest('button, textarea')) goal.focus();
+    });
+    byId('examples').addEventListener('click', () => byId('examples-dialog').showModal());
+    review.addEventListener('click', () => {
+      const enabled = review.getAttribute('aria-pressed') !== 'true';
+      review.setAttribute('aria-pressed', String(enabled));
+      review.querySelector('use').setAttribute('href', enabled ? '#i-check' : '#i-idea');
+      review.querySelector('span').textContent = enabled ? '已加复核' : '加入复核';
+    });
+    function showInstruction(task, scenario) {
+      const lines = ['请帮我安排团队完成以下任务。', task, '', '建议分工'];
+      const roles = scenario?.roles ?? [
+        '规划助手确认目标、可用资料与交付标准。',
+        '执行助手按步骤完成任务，记录依据和遇到的问题。',
+        '团队总管汇总结果，列出交付物与需要我决定的事项。'
+      ];
+      roles.forEach((role,i) => lines.push((i + 1) + '. ' + role));
+      if (review.getAttribute('aria-pressed') === 'true') {
+        lines.push('交付前请另一位助手独立复核，标出不确定的内容和需要补充的证据。');
+      }
+      lines.push('', scenario?.output ?? '请给出可直接使用的成果和核验步骤。', '如果缺少必要资料，请先向我确认。');
+      byId('instruction').value = lines.join('\n');
+      byId('plan-dialog').showModal();
+    }
+    planner.addEventListener('submit', event => {
+      event.preventDefault();
+      const task = goal.value.trim();
+      if (!task) {
+        byId('examples-dialog').showModal();
+        return;
+      }
+      const scenario = scenarios.find(item => item.request === task) ??
+        scenarios.find(item => item.match.test(task));
+      showInstruction(task, scenario);
+    });
+    goal.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        planner.requestSubmit();
+      }
+    });
+    document.querySelector('.inputbar').addEventListener('click', () => {
+      showInstruction(currentCase.request + '\n' + currentCase.followup, currentCase);
+    });
+
+    function setupCopy(button, getTarget) {
+      const label = button.querySelector('span');
+      const original = label.textContent;
+      label.setAttribute('aria-live', 'polite');
+      let timer;
+      function resetCopy() {
+        clearTimeout(timer);
+        label.textContent = original;
+        delete button.dataset.copied;
+      }
+      button.closest('dialog')?.addEventListener('close', resetCopy);
+      button.addEventListener('click', async () => {
+        const target = getTarget();
+        const value = target.value ?? target.textContent;
+        if (!value.trim()) {
+          target.focus();
+          return;
+        }
+        resetCopy();
+        let copied = false;
+        try {
+          await navigator.clipboard.writeText(value);
+          copied = true;
+        } catch {
+          // Local previews may not have access to the clipboard.
+        }
+        if (value !== (target.value ?? target.textContent) || !target.getClientRects().length) return;
+        if (copied) {
+          button.dataset.copied = 'true';
+          label.textContent = '已复制 ✓';
+        } else {
+          if (target instanceof HTMLTextAreaElement) {
+            target.focus();
+            target.select();
+          } else {
+            getSelection().selectAllChildren(target);
+          }
+          label.textContent = '已选中，请手动复制';
+        }
+        timer = setTimeout(resetCopy, 2200);
+      });
+      return resetCopy;
+    }
+    setupCopy(byId('copy-example'), () => productDialog.querySelector('section:not([hidden]) .example-task'));
+    const resetInstructionCopy = setupCopy(document.querySelector('[data-copy="instruction"]'), () => byId('instruction'));
+    byId('instruction').addEventListener('input', resetInstructionCopy);
+    const resetCommandCopy = setupCopy(document.querySelector('[data-copy="commands"]'), () => byId('commands'));
+
+    const repository = 'https://github.com/OneWhitepaper/ds-mono-bot';
+    const platforms = {
+      win: {
+        title: 'Windows 桌面端',
+        shell: 'PowerShell',
+        start: '.\\start.cmd',
+        packages: [['Windows x64', '-win-x64.exe']]
+      },
+      mac: {
+        title: 'macOS 桌面端',
+        shell: '终端',
+        start: 'sh start.command',
+        packages: [['Apple 芯片', '-mac-arm64.zip'], ['Intel 芯片', '-mac-x64.zip']]
+      },
+      linux: {
+        title: 'Linux 桌面端',
+        shell: '终端',
+        start: 'sh start.sh',
+        packages: [['AppImage x64', '-linux-x86_64.AppImage'], ['Debian / Ubuntu x64', '-linux-amd64.deb']]
+      },
+      docker: { title: 'Docker 私有部署', shell: '终端' }
+    };
+    const platformButtons = document.querySelectorAll('.platforms button');
+    const status = byId('release-status');
+    const files = byId('release-files');
+    const checkButton = byId('check');
+    const releaseLink = byId('release-link');
+    const clone = 'git clone --recurse-submodules ' + repository + '.git\ncd ds-mono-bot';
+    let platform;
+    let pending;
+
+    function selectPlatform(key) {
+      if (platform === platforms[key]) return;
+      pending?.abort();
+      pending = null;
+      platform = platforms[key];
+      platformButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.platform === key)));
+      const docker = key === 'docker';
+      files.replaceChildren();
+      status.textContent = '';
+      checkButton.hidden = docker;
+      checkButton.disabled = false;
+      checkButton.querySelector('span').textContent = '检查安装包';
+      checkButton.querySelector('use').setAttribute('href', '#i-save');
+      byId('install-title').textContent = platform.title;
+      byId('terminal').textContent = docker ? '获取部署文件' : '源码启动 · ' + platform.shell;
+      byId('requirements').textContent = docker
+        ? '准备支持 Linux 容器的 x86-64 主机、Git、Docker 24+ 和 Compose 2.24+。先获取项目文件。'
+        : '可从 GitHub 检查正式安装包，也可通过源码启动。源码方式需要 Git、npm 和 Node.js 24.24.0 及以上的 24.x 版本，或 26.13.1 及以上版本。';
+      byId('commands').textContent = docker ? clone : clone + '\n' + platform.start;
+      resetCommandCopy();
+      byId('install-note').textContent = docker
+        ? '按部署指南在仓库根目录的 docker-compose.yml 中设置模型服务、可信主机和目录权限。运行 docker compose up -d --build 后，通过 docker compose logs ds-bot 查看访问方式。'
+        : '首次启动会安装依赖并构建桌面端，请保持网络连接。打开后，在「设置 → 模型」中选择服务商。';
+      releaseLink.href = repository + (docker ? '/blob/main/docker/README.md' : '/releases');
+      releaseLink.firstChild.textContent = docker ? '阅读部署指南 ' : '版本发布记录 ';
+    }
+    platformButtons.forEach(button => {
+      button.addEventListener('click', () => {
+        selectPlatform(button.dataset.platform);
+        if (byId('install-title').getBoundingClientRect().top > innerHeight - 140) {
+          document.querySelector('.platforms').scrollIntoView();
+        }
+      });
+    });
+    const os = navigator.userAgentData?.platform || navigator.platform;
+    selectPlatform(/Mac/.test(os) ? 'mac' : /Linux/.test(os) && !/Android/.test(navigator.userAgent) ? 'linux' : 'win');
+
+    checkButton.addEventListener('click', async () => {
+      const controller = new AbortController();
+      pending = controller;
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      checkButton.disabled = true;
+      checkButton.querySelector('span').textContent = '检查中…';
+      checkButton.querySelector('use').setAttribute('href', '#i-search');
+      status.textContent = '正在检查 GitHub 正式发布版本…';
+      files.replaceChildren();
+      if (status.getBoundingClientRect().bottom > innerHeight - 20) {
+        document.querySelector('.installer').scrollIntoView({ block: 'start' });
+      }
+      try {
+        const response = await fetch('https://api.github.com/repos/OneWhitepaper/ds-mono-bot/releases/latest', {
+          signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer'
+        });
+        if (pending !== controller) return;
+        if (response.status === 404) {
+          status.textContent = '当前暂无正式发布的安装包，可以使用下方的源码启动方式。';
+          return;
+        }
+        if (response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0')) {
+          status.textContent = 'GitHub 暂时限制了查询次数，请打开下方的版本发布记录查看安装包。';
+          return;
+        }
+        if (!response.ok) throw new Error('Release lookup failed');
+        const release = await response.json();
+        if (pending !== controller) return;
+        for (const [label, suffix] of platform.packages) {
+          const asset = release.assets.find(item => item.name.startsWith('MoMo-Bot-') && item.name.endsWith(suffix)
+            && item.size > 0 && item.browser_download_url.startsWith(repository + '/releases/download/'));
+          if (!asset) continue;
+          const link = document.createElement('a');
+          link.href = asset.browser_download_url;
+          link.className = 'cta';
+          link.textContent = '下载 ' + label;
+          files.append(link);
+        }
+        status.textContent = files.childElementCount
+          ? '正式版 ' + release.tag_name + ' · ' + platform.title
+          : '当前正式版暂无该平台安装包，可查看发布记录或从源码启动。';
+      } catch {
+        if (pending === controller) status.textContent = '暂时无法连接 GitHub 发布服务。请重试，或打开下方的版本发布记录。';
+      } finally {
+        clearTimeout(timeout);
+        if (pending === controller) {
+          pending = null;
+          checkButton.disabled = false;
+          checkButton.querySelector('span').textContent = '重新检查';
+          checkButton.querySelector('use').setAttribute('href', '#i-save');
+        }
+      }
+    });
+
+    const REVEAL = 'cubic-bezier(0.16, 1, 0.3, 1)';
+    const LIFT = 'cubic-bezier(0.22, 1, 0.36, 1)';
+    const travel = () => matchMedia('(max-width: 680px)').matches ? .7 : 1;
+
+    function animateSection(section, entranceClass, play) {
+      const animations = [];
+      const distance = travel();
+      function animate(element, frames, delay, duration, easing) {
+        animations.push(element.animate(frames, { delay, duration, easing, fill: 'both' }));
+      }
+      function lift(selector, delay, pixels = 10, duration = 500, stagger = 0) {
+        section.querySelectorAll(selector).forEach((element, i) => {
+          if (element.getClientRects().length === 0) return;
+          animate(element, [
+            { opacity: 0, transform: 'translateY(' + pixels * distance + 'px)' },
+            { opacity: 1, transform: 'translateY(0)' }
+          ], delay + i * stagger, duration, LIFT);
+        });
+      }
+      function headline(delay) {
+        section.querySelectorAll(section === document.body ? 'h1 .hl-line' : 'h2 .hl-line').forEach((line, i) => {
+          animate(line, [
+            { opacity: 0, transform: 'translateY(108%)' },
+            { opacity: 1, offset: .14 },
+            { opacity: 1, transform: 'translateY(0)' }
+          ], delay + i * 90, 950, REVEAL);
+        });
+      }
+      function surface(selector, pixels, delay, duration) {
+        animate(section.querySelector(selector), [
+          { opacity: 0, transform: 'translateY(' + pixels * distance + 'px) scale(.985)' },
+          { opacity: 1, transform: 'translateY(0) scale(1)' }
+        ], delay, duration, REVEAL);
+      }
+
+      play({ animate, lift, headline, surface, distance });
+      Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+        root.classList.remove(entranceClass);
+        for (const animation of animations) animation.cancel();
+        if (entranceClass === 'entrance') root.classList.add('hero-ready');
+      });
+    }
+
+    async function playHero() {
+      await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 400))]);
+      if (!root.classList.contains('entrance')) return;
+      const home = document.querySelector('#home');
+      animateSection(home, 'entrance', ({ animate, lift, headline, surface }) => {
+        animate(home.querySelector('.logo'), [
+          { opacity: 0, transform: 'scale(.92)' },
+          { opacity: 1, transform: 'scale(1)' }
+        ], 0, 600, LIFT);
+        lift('.nav-links li', 100, 10, 500, 50);
+        lift('.burger', 160);
+        lift('.topbar .cta', 260);
+        headline(200);
+        lift('.subtitle', 520, 14, 650);
+        surface('.composer-shell', 22, 640, 950);
+        lift('.placeholder', 780, 10, 550);
+        lift('.controls > button', 840, 10, 500, 55);
+        animate(home.querySelector('.composer-glow'), [
+          { clipPath: 'inset(0 40% 0 40%)', opacity: 0 },
+          { clipPath: 'inset(0 0% 0 0%)', opacity: .95 }
+        ], 940, 800, REVEAL);
+        lift('.brands li', 1080, 12, 500, 60);
+      });
+    }
+
+    function watchDemo() {
+      const demo = document.querySelector('#features');
+      const observer = new IntersectionObserver(entries => {
+        if (!entries.some(entry => entry.isIntersecting)) return;
+        observer.disconnect();
+        if (!root.classList.contains('entrance-s2')) return;
+        animateSection(demo, 'entrance-s2', ({ animate, lift, headline, surface, distance }) => {
+          headline(0);
+          lift('.subhead', 300, 14, 650);
+          surface('.panel', 26, 400, 1000);
+          lift('.live', 680);
+          animate(demo.querySelector('.chat'), [
+            { transform: 'translateY(' + 18 * distance + 'px)' },
+            { transform: 'translateY(0)' }
+          ], 720, 850, REVEAL);
+          lift('.message', 880, 10, 500, 65);
+          lift('.inputbar', 1240);
+        });
+      }, { rootMargin: '0px 0px -20% 0px', threshold: 0 });
+      observer.observe(demo);
+    }
+
+    if (root.classList.contains('entrance')) {
+      playHero();
+      watchDemo();
+      reducedMotion.addEventListener('change', event => {
+        if (event.matches) {
+          root.classList.remove('entrance', 'entrance-s2');
+          for (const animation of document.getAnimations()) {
+            if (animation.effect.getTiming().iterations !== Infinity) animation.finish();
+          }
+        }
+      });
+    }
+  </script>
+</body>
+</html>

@@ -65,8 +65,9 @@ import and browser tools can find an installed Edge or Chrome. Canvas import sig
 in through a browser profile kept by Flow. It connects to the user's own Chrome or
 Edge only when the user selects that option, accepts a warning about its scope and
 allows the connection in the browser. For this the child receives the locations of
-the two browser data folders, not the user's home folder. Flow opens its own tab and
-closes only that tab. If the connection fails, it uses its own profile and says so.
+the two browser data folders, not the user's home folder. Flow skips closed browser
+ports before requesting access. It opens and closes its own tab. If access fails,
+Flow uses its own profile and says so.
 
 Toonflow selects the startup mode from its own saved configuration. A confirmed
 relaunch or device switch restarts the plugin process. Paired devices use
@@ -79,8 +80,9 @@ On navigation or reload discard stale placement requests. On service failure
 close the view and present retry. On account change or exit close the view and
 stop the process. Install checks the bundled runtime before recording success.
 
-An upgrade replaces the bundled tools installed by the previous version. Tools the
-user edited, removed or installed separately stay as they are.
+An upgrade identifies bundled MoMo Flow 2.1.0 tools by file digest, including after
+a restore or downgrade. Tools the user edited, removed or installed separately
+stay as they are.
 
 ## Acceptance
 

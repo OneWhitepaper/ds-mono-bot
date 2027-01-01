@@ -154,10 +154,36 @@ index e3fe611..e8be853 100644
          return reply({ content: [{ type: "text", text: handoffPrompt }] });
        }
 diff --git a/apps/server/src/utils/canvasImport/browserConnection.ts b/apps/server/src/utils/canvasImport/browserConnection.ts
-index a9b5ba0..04c88bc 100644
+index a9b5ba0..06ae622 100644
 --- a/apps/server/src/utils/canvasImport/browserConnection.ts
 +++ b/apps/server/src/utils/canvasImport/browserConnection.ts
-@@ -49,5 +49,7 @@ async function publishedSocket(directory: string) {
+@@ -1,2 +1,3 @@
++import { createConnection } from "node:net";
+ import { homedir } from "node:os";
+ import { dirname, isAbsolute, join } from "node:path";
+@@ -19,4 +20,21 @@ function socketUrl(value: string) {
+ }
+
++async function isListening(endpoint: string, signal: AbortSignal) {
++  signal.throwIfAborted();
++  const { hostname, port } = new URL(endpoint);
++  // 只检查回环端口。浏览器的授权提示由后续 WebSocket 连接触发。
++  const active = await new Promise<boolean>(resolve => {
++    const probe = createConnection({
++      host: hostname === "[::1]" ? "::1" : hostname,
++      port: Number(port),
++      signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]),
++    });
++    probe.once("error", () => resolve(false));
++    probe.once("connect", () => { probe.destroy(); resolve(true); });
++  });
++  signal.throwIfAborted();
++  return active;
++}
++
+ async function fromEndpoint(value: string, signal: AbortSignal) {
+   const url = loopback(value);
+@@ -49,5 +67,7 @@ async function publishedSocket(directory: string) {
  }
 
 -function browserDirectories() {
@@ -166,6 +192,68 @@ index a9b5ba0..04c88bc 100644
 +  if (process.env.MOMO_FLOW_BROWSERS) return JSON.parse(process.env.MOMO_FLOW_BROWSERS);
    if (process.platform === "win32") {
      const local = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
+@@ -69,5 +89,5 @@ function option(args: string[], ...keys: string[]) {
+ }
+
+-async function existingBrowser(preferEdge: boolean, signal: AbortSignal) {
++async function* existingBrowsers(preferEdge: boolean, signal: AbortSignal) {
+   // 与已启用的浏览器 MCP 共用其本机 CDP 端点。MCP 本身的 HTTP 接口不是浏览器端点。
+   // 不执行配置中的命令，不读取网页的 Cookie、密码或令牌。
+@@ -77,21 +97,23 @@ async function existingBrowser(preferEdge: boolean, signal: AbortSignal) {
+     const args = server.args ?? [];
+     const commands = [server.command, ...args];
++    let endpoint: string | undefined;
+     if (commands.some(arg => /(?:^|[\\/])chrome-devtools-mcp(?:\.cmd|@[^\\/]+)?$/i.test(arg))) {
+       const address = option(args, "--browser-url", "--browserUrl", "-u", "--ws-endpoint", "--wsEndpoint", "-w");
+-      if (address) return fromEndpoint(address, signal);
+-      if (args.some(arg => /^--(?:auto-connect|autoConnect)(?:=true)?$/.test(arg))) {
++      if (address) endpoint = await fromEndpoint(address, signal);
++      else if (args.some(arg => /^--(?:auto-connect|autoConnect)(?:=true)?$/.test(arg))) {
+         const channel = option(args, "--channel");
+         if (channel && channel !== "stable") continue;
+-        return publishedSocket(option(args, "--user-data-dir", "--userDataDir") || directories[0]!);
++        endpoint = await publishedSocket(option(args, "--user-data-dir", "--userDataDir") || directories[0]!);
+       }
+     } else if (commands.some(arg => /^@playwright\/mcp(?:@[^/]+)?$/.test(arg))) {
+       const address = option(args, "--cdp-endpoint");
+-      if (address) return fromEndpoint(address, signal);
++      if (address) endpoint = await fromEndpoint(address, signal);
+     }
++    if (endpoint) yield endpoint;
+   }
+   if (preferEdge) directories.reverse();
+   for (const directory of directories) {
+     const endpoint = await publishedSocket(directory);
+-    if (endpoint) return endpoint;
++    if (endpoint) yield endpoint;
+   }
+ }
+@@ -100,14 +122,17 @@ export async function connectForImport(
+   executablePath: string, preferExisting: boolean, preferEdge: boolean, signal: AbortSignal, onClose: () => void,
+ ) {
+-  const endpoint = preferExisting && await existingBrowser(preferEdge, signal);
+-  if (endpoint) {
+-    try {
+-      const browser = await browserRuntime.openImport(executablePath, signal, onClose, { browserWSEndpoint: endpoint });
+-      return { browser, existing: true };
+-    } catch {
+-      // 浏览器已退出、拒绝本次连接或连接超时，继续使用 Toonflow 自己的浏览器资料。
+-      signal.throwIfAborted();
++  if (preferExisting) {
++    for await (const endpoint of existingBrowsers(preferEdge, signal)) {
++      if (!await isListening(endpoint, signal)) continue;
++      try {
++        const browser = await browserRuntime.openImport(executablePath, signal, onClose, { browserWSEndpoint: endpoint });
++        return { browser, existing: true };
++      } catch {
++        // 若浏览器仍在监听，用户可能拒绝了授权；直接回退到独立资料。
++        if (await isListening(endpoint, signal)) break;
++      }
+     }
+   }
++  signal.throwIfAborted();
+   const profileDirectory = join(dirname(conf.path), "canvasImportBrowser");
+   await mkdir(profileDirectory, { recursive: true, mode: 0o700 });
 diff --git a/apps/server/src/utils/mcp/tools.ts b/apps/server/src/utils/mcp/tools.ts
 index 64fb40d..14bd60b 100644
 --- a/apps/server/src/utils/mcp/tools.ts
@@ -257,22 +345,40 @@ index 9eb52c8..484c968 100644
    }
    if (!getRuntime(req.app).supported) throw Object.assign(new Error("当前运行环境不支持共享后端"), { status: 403 });
 diff --git a/apps/server/src/utils/plugins/initializeTools.ts b/apps/server/src/utils/plugins/initializeTools.ts
-index ed702a7..4dc50cd 100644
+index ed702a7..cdc7db7 100644
 --- a/apps/server/src/utils/plugins/initializeTools.ts
 +++ b/apps/server/src/utils/plugins/initializeTools.ts
-@@ -31,4 +31,6 @@ export default async function initializeTools(sourceDirectory: string, revision
-   if ((stateInfo && !stateInfo.isFile()) || (markerInfo && !markerInfo.isFile())) throw new Error("内置工具安装记录无效");
-   const state = managedTools.parse(stateInfo ? JSON.parse(await readFile(statePath, "utf8")) : {});
-+  // MoMo Flow 2.1.0 没有逐个记录工具摘要。它换包时覆盖全部内置工具，最后写入标记，此后没有改动或替换的文件仍是内置版本。
-+  const legacyInstalledAt = markerInfo && await readFile(marker, "utf8") === "51faf98863adbcdfce8058bd8cf01cc772f4f53f" ? markerInfo.mtimeMs : 0;
-   const installed = conf.get("pluginInstalledAt", {});
-   const market = conf.get("pluginMarketIdentifiers", {});
-@@ -48,5 +50,6 @@ export default async function initializeTools(sourceDirectory: string, revision
+@@ -9,4 +9,20 @@ import { lockWorkspaceFiles, writeWorkspaceFile } from "@/utils/workspace/files"
+ const managedTools = z.record(z.string(), z.object({ hash: z.string().regex(/^[a-f0-9]{64}$/), version: z.string() }).nullable());
+
++// MoMo Flow 2.1.0（51faf98863adbcdfce8058bd8cf01cc772f4f53f）安装包内 build/tools 的文件摘要。
++const legacyToolRevisions = new Map([
++  ["askUser", "37dbbe8cc2be1b6b85ab6068c6c35b8bd026dac10e7c726729070d62147b9d21"],
++  ["assetOperator", "466277e6a0fcde67c09618bca80b1adc72da0a2d27a2f256d0eafc27e3edb66f"],
++  ["browser", "f87e941ff74cd67ec3010c17eb3c1a9cec44f6bb4fede71a2921b002dbb189c4"],
++  ["canvas", "8656ce91caf05d122a51ec23ca3f8be5abf41144fb4058eb04c06ed1df84c7fa"],
++  ["ffmpeg", "aea0d7ec36dcb05770e0134ef5767fcbc2f3802dcd451b079cb714c0349fa885"],
++  ["pluginDeveloper", "73c8a96956b4ed7dd5bcb0ac8fb58d1693dbfad3a4c4ae117028e783cdabcc0c"],
++  ["sandbox", "0f7e088808c0322d761a4ae874d7c0bc1013e8f05c3c40ec86577875d3dd3311"],
++  ["skillOperator", "490fac79cbd75c0cfe1af92297cb452cadaaaba6d7009514cc1da43b4d49a4a1"],
++  ["trumanMap", "0e6f6600bfa79ac69920047f32e7bd48a086d5f67f3bfb3367d3c6d0a10fe2a3"],
++  ["webFetch", "5fe927c619ea258ff52dd2ede02d08f9107e73ed9aca9fa28e83de31a8267def"],
++  ["webSearch", "c13769aad377088d42544a2d9502d0feda0009d0dc3ada8e74ef4cde4c46820d"],
++  ["workspace", "a0fb47887bf437dba826274028cee2e0888e75dd95bc65b74b5aada4cb14bd30"],
++]);
++
+ function optionalInfo(path: string) {
+   return lstat(path).catch((error: NodeJS.ErrnoException) => {
+@@ -44,9 +60,9 @@ export default async function initializeTools(sourceDirectory: string, revision
+       const known = Object.hasOwn(state, name);
+       const previous = known ? state[name] : undefined;
+-      // 旧版只有整包标记。未记录摘要时仅接管逐字节相同的文件，保留已卸载、自装及手工修改的工具。
++      // 旧版只有整包标记。按发行包文件摘要识别恢复或回退留下的内置版本。
+       const external = Object.hasOwn(installed, `tool:${name}`) || !!market[`tool:${name}`]?.length;
        const original = info?.isFile() && info.size <= 20 * 1024 * 1024 ? await readFile(path) : undefined;
        const hash = original && createHash("sha256").update(original).digest("hex");
 -      const managed = !external && (info ? !!hash && (hash === incoming.revision || hash === previous?.hash)
-+      const legacy = !known && !!info && Math.max(info.mtimeMs, info.ctimeMs) <= legacyInstalledAt;
-+      const managed = !external && (info ? !!hash && (legacy || hash === incoming.revision || hash === previous?.hash)
++      const managed = !external && (info ? !!hash && (hash === incoming.revision || hash === previous?.hash || hash === legacyToolRevisions.get(name))
          : !known && (!!stateInfo || !markerInfo));
        if (!managed) {
 diff --git a/apps/web/index.html b/apps/web/index.html

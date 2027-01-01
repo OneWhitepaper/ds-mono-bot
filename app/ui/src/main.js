@@ -32,6 +32,7 @@ import './composer-classic.css'
 import './message-parity.css'
 import './agent-session-layout.css'
 import './desktop-titlebar.css'
+import './component-downloads.css'
 import 'virtual:ds-bot-eager.css'
 
 registerMathStyleLoader(() => import('katex/dist/katex.min.css'))

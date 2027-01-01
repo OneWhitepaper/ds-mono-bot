@@ -4,6 +4,8 @@
 // DSH, no data of the user.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { loadDistribution } from '../src/distribution/bridge.mjs'
 import { app, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { state as updaterState, updater } from './helpers/fake-updater.mjs'
@@ -52,7 +54,8 @@ test('a failed start offers the downloading update on its banner and installs it
   // 「手动下载」 opens the release page.
   assert.equal(await startAct('manualDownload'), true)
   await waitFor(() => (state.opened ?? []).length === 1, 'open the release page')
-  assert.deepEqual(state.opened, ['https://github.com/OneWhitepaper/ds-mono-bot/releases/latest'])
+  const config = loadDistribution(app, fileURLToPath(new URL('../src/', import.meta.url)))
+  assert.deepEqual(state.opened, [config.origin + '/#download'])
 
   // Downloaded: it installs, and the Host's stop comes first.
   downloads[1].resolve()

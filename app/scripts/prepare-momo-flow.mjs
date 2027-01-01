@@ -6,6 +6,7 @@ import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { x as extractTar } from 'tar'
+import { flowFiles as required } from '../src/distribution/files.mjs'
 
 const appDir = fileURLToPath(new URL('../', import.meta.url))
 // Express ignores absolute sendFile paths containing a dot directory, including
@@ -13,7 +14,7 @@ const appDir = fileURLToPath(new URL('../', import.meta.url))
 const runtime = join(appDir, 'build', 'momo-flow')
 const flow = join(appDir, 'flow')
 const bunLicense = join(flow, 'BUN-LICENSE.md')
-const patches = ['desktop.patch', 'providers.patch']
+const patches = ['desktop.patch', 'providers.patch', 'distribution.patch']
 const overlays = {
   'momoAccount.ts': 'stores/momoAccount.ts',
   'account.vue': 'components/settings/panels/account/index.vue',
@@ -120,17 +121,6 @@ async function writeNotices(source, stage) {
   const text = [...notices.keys()].sort().map(key => notices.get(key)).join('\n\n')
   await writeFile(join(stage, 'THIRD-PARTY-NOTICES.txt'), text)
 }
-
-const required = [
-  executable, 'LICENSE', 'BUN-LICENSE.md', 'THIRD-PARTY-NOTICES.txt',
-  'build/web/index.html', 'build/web/locales/keys.json', 'logo.ico', 'upstream.json', 'Toonflow-app.tar.gz',
-  'build/server/index.js', 'build/server/momo-host.js',
-  'build/server/ffmpegWorker.js', 'build/server/localModelProcess.js', 'build/server/sandboxProcess.js',
-  'build/server/node_modules/@firecrawl/anydoc-wasm/anydoc_wasm_bg.wasm',
-  'build/mcp/stdio.js', 'build/nodes/textNode.umd.js', 'build/tools/canvas.tool.js',
-  'build/ext/canvasNode.ext.js', 'build/skills/canvas', 'build/multiTenant/installed.json',
-  ...['ecommerceStudio', 'shortDramaStudio', 'videoRemake'].map(name => 'build/panel/' + name + '.panel.js'),
-]
 
 // Work on the disposable checkout only. Keep the index as the expected source
 // tree so build scripts cannot silently change upstream or MoMo files.

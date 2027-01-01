@@ -784,7 +784,7 @@ export function relaunchOptionsForApp({ platform = process.platform, env = proce
   return undefined
 }
 
-export function watchUpdates({ updater, current, beforeInstall, onBeforeRollbackInstall, onInstallAborted, shouldInstallOnQuit, ask, feed, log = console, autoUpdate = true, channel, locale, createCancellationToken = defaultCancellationToken, inFlightWaitMs = DEFAULT_IN_FLIGHT_WAIT_MS }) {
+export function watchUpdates({ updater, current, beforeInstall, onBeforeRollbackInstall, onInstallAborted, shouldInstallOnQuit, ask, feed, distribution, log = console, autoUpdate = true, channel, locale, createCancellationToken = defaultCancellationToken, inFlightWaitMs = DEFAULT_IN_FLIGHT_WAIT_MS }) {
   const currentVersion = typeof current === 'string' && current !== ''
     ? current
     : typeof updater?.currentVersion === 'string'
@@ -1034,7 +1034,7 @@ export function watchUpdates({ updater, current, beforeInstall, onBeforeRollback
     nativeIsUpdateAvailable = updater.__dsbRawIsUpdateAvailable
   }
   const uninstallChannelProvider = installChannelAwareProvider(updater, {
-    currentVersion,
+    currentVersion, distribution,
     getChannel: () => activeChannel,
     getPinnedTarget: () => pinnedRollbackTarget,
     isNativeUpdateAvailable: nativeIsUpdateAvailable,

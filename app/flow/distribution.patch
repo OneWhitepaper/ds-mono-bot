@@ -1,0 +1,166 @@
+diff --git a/packages/ffmpeg/src/catalog.ts b/packages/ffmpeg/src/catalog.ts
+index 74a6b180cc..44cd780b0c 100644
+--- a/packages/ffmpeg/src/catalog.ts
++++ b/packages/ffmpeg/src/catalog.ts
+@@ -1,112 +1,11 @@
++const distribution = process.env.MOMO_DISTRIBUTION_ORIGIN;
+ export const downloadSources = [
+   {
+     id: "npmmirror",
+-    label: "阿里镜像（推荐）",
+-    description: "国内下载源，建议优先使用",
+-    available: true,
+-    homepage: "https://npmmirror.com/",
+-    urlPrefix: "https://cdn.npmmirror.com/binaries/ffmpeg-static/b6.1.1/",
+-  },
+-  {
+-    id: "github",
+-    label: "GitHub 上游",
+-    description: "ffmpeg-static 项目发布的预编译程序",
+-    available: true,
+-    homepage: "https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1",
+-    urlPrefix: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghProxy",
+-    label: "GH-Proxy 加速",
+-    description: "第三方 GitHub 加速渠道，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://gh-proxy.org/",
+-    urlPrefix: "https://gh-proxy.org/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghFast",
+-    label: "GHFast 加速",
+-    description: "第三方 GitHub 加速渠道，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://ghfast.top/",
+-    urlPrefix: "https://ghfast.top/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghProxyNet",
+-    label: "GHProxy.net 加速",
+-    description: "第三方 GitHub 加速渠道，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://ghproxy.net/",
+-    urlPrefix: "https://ghproxy.net/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghJasonZeng",
+-    label: "JasonZeng 加速",
+-    description: "第三方 GitHub 加速渠道，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://gh.jasonzeng.dev/",
+-    urlPrefix: "https://gh.jasonzeng.dev/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghGeekertao",
+-    label: "Geekertao 加速",
+-    description: "第三方 GitHub 加速渠道，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://gh.dpik.top/",
+-    urlPrefix: "https://gh.dpik.top/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghLlkk",
+-    label: "LLKK 加速",
+-    description: "第三方 GitHub 加速渠道，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://gh.llkk.cc/",
+-    urlPrefix: "https://gh.llkk.cc/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghProxyIpv4",
+-    label: "GH-Proxy IPv4 优选",
+-    description: "GH-Proxy 的 IPv4 优选线路，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://gh-proxy.com/",
+-    urlPrefix: "https://v4.gh-proxy.org/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghProxyDualStack",
+-    label: "GH-Proxy 双栈优选",
+-    description: "GH-Proxy 的 IPv4 / IPv6 线路，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://gh-proxy.com/",
+-    urlPrefix: "https://v6.gh-proxy.org/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghProxyFastly",
+-    label: "GH-Proxy Fastly 线路",
+-    description: "GH-Proxy 的 Fastly CDN 线路，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://gh-proxy.com/",
+-    urlPrefix: "https://cdn.gh-proxy.org/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "ghProxyAxisNow",
+-    label: "GH-Proxy AxisNow 线路",
+-    description: "GH-Proxy 的 AxisNow 线路，下载后会验证文件完整性",
+-    available: true,
+-    homepage: "https://gh-proxy.com/",
+-    urlPrefix: "https://axisnow.gh-proxy.org/https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/",
+-  },
+-  {
+-    id: "tencent",
+-    label: "腾讯云",
+-    description: "未提供已核验的同版本构建，暂不支持自动下载",
+-    available: false,
+-    homepage: "https://mirrors.cloud.tencent.com/",
+-  },
+-  {
+-    id: "tuna",
+-    label: "清华大学",
+-    description: "暂无已核验的独立预编译程序，暂不支持自动下载",
+-    available: false,
+-    homepage: "https://mirrors.tuna.tsinghua.edu.cn/",
++    label: "MoMo",
++    description: "MoMo · FFmpeg 6.1.1",
++    available: Boolean(distribution),
++    homepage: distribution ?? "",
++    urlPrefix: distribution + "/runtime/ffmpeg/b6.1.1/",
+   },
+ ] as const;
+diff --git a/packages/ffmpeg/src/index.ts b/packages/ffmpeg/src/index.ts
+index e04a2640ad..00e98de632 100644
+--- a/packages/ffmpeg/src/index.ts
++++ b/packages/ffmpeg/src/index.ts
+@@ -87,7 +87,7 @@ export async function installFfmpeg(directory: string, sourceId: SourceId, signa
+       signal.throwIfAborted();
+       const asset = build[name];
+       report({ phase: "downloading", file: name, received: 0 });
+-      const response = await fetch(`${source.urlPrefix}${asset.fileName}`, { signal });
++      const response = await fetch(`${source.urlPrefix}${asset.fileName}`, { signal, redirect: "error", credentials: "omit" });
+       if (!response.ok || !response.body) throw messageError(msg`${name} 下载失败（HTTP ${response.status}）`);
+       const total = Number(response.headers.get("content-length")) || undefined;
+       let received = 0;
+diff --git a/apps/server/src/utils/localModel/index.ts b/apps/server/src/utils/localModel/index.ts
+index 49fdc55ea8..9febcecc9e 100644
+--- a/apps/server/src/utils/localModel/index.ts
++++ b/apps/server/src/utils/localModel/index.ts
+@@ -54,5 +54,13 @@ const mediaModels = new Set([
+ ]);
+ const builtinAssets: ModelAsset[] = [runtimeAsset, ...(directMl ? [{ id: "directMl", name: "DirectML", displayName: markMessages("Windows 显卡加速运行库"), version,
+   fileName: "DirectML.dll", ...directMl, sources: runtimeSources("DirectML.dll") }] : []), ...modelAssets.filter(asset => !isEnabled() || mediaModels.has(asset.id))];
++const distribution = process.env.MOMO_DISTRIBUTION_ORIGIN;
++if (distribution) {
++  for (const asset of builtinAssets) {
++    if (!asset.sha256 || !asset.sources.length) continue;
++    const url = distribution + "/runtime/models/" + asset.sha256 + "/" + encodeURIComponent(asset.fileName);
++    asset.sources = [{ id: "momo", label: "MoMo", url }, ...asset.sources.filter(item => !["github", "ghproxy", "ghfast"].includes(item.id))];
++  }
++}
+ const installing = new Map<string, NonNullable<LocalModelItem["progress"]>>();
+ const verification = new Map<string, { fingerprint: string; matches: Promise<boolean> }>();
+@@ -198,7 +206,9 @@ async function* streamAsset(source: ModelAsset["sources"][number], size: number,
+-    if (address.protocol !== "https:" || address.username || address.password || address.port || (address.origin !== origin.origin && !hubRedirect && !modelScopeCdn && !githubCdn)) break;
++    const trusted = source.id === "momo" && address.origin === distribution;
++    if (!trusted && (address.protocol !== "https:" || address.username || address.password || address.port ||
++        (address.origin !== origin.origin && !hubRedirect && !modelScopeCdn && !githubCdn))) break;
+     const response = await fetch(address, { redirect: "manual", credentials: "omit", signal });
+     const location = response.headers.get("location");
+-    if (location && [301, 302, 303, 307, 308].includes(response.status)) {
++    if (source.id !== "momo" && location && [301, 302, 303, 307, 308].includes(response.status)) {
+       await response.body?.cancel();
+       url = new URL(location, address).href;
+       continue;

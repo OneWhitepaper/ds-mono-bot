@@ -30,7 +30,7 @@ export async function browserFolders(options) {
   return [...chrome, ...edge]
 }
 
-async function launchService(root, runtime, signal, invokeDesktop) {
+async function launchService(root, runtime, signal, invokeDesktop, distributionOrigin) {
   const env = await prepareProcessHome(join(root, 'home'))
   const port = await hostPort(join(root, 'port.json'))
   const credential = randomBytes(32).toString('hex')
@@ -56,6 +56,7 @@ async function launchService(root, runtime, signal, invokeDesktop) {
       ...programFolders(),
       PATH: [runtime, process.env.PATH || env.PATH].join(delimiter),
       NODE_ENV: 'production',
+      MOMO_DISTRIBUTION_ORIGIN: distributionOrigin,
       TOONFLOW_DATA_DIR: join(root, 'data'),
       MOMO_FLOW_PORT: String(port),
       MOMO_FLOW_PARENT_PID: String(process.pid),
@@ -115,7 +116,7 @@ function accountBalance(quota, billing, locale) {
 export function createFlowHost({
   root, runtime, window, WebContentsView, partition, openExternal, configureSession,
   account, cloudIdentity, locale, onOpenAccount,
-  onStatus, launch = launchService, prepare, shell, dialog, clipboard, nativeImage, Notification,
+  onStatus, launch = launchService, prepare, component, distributionOrigin, shell, dialog, clipboard, nativeImage, Notification,
 }) {
   const marker = join(root, 'installed')
   const foldersFile = join(root, 'folders.json')
@@ -399,19 +400,27 @@ export function createFlowHost({
       if (action === 'uninstall') {
         await rm(marker, { force: true })
         installed = false
+        await component?.remove()
       }
       publish(installed ? 'stopped' : 'uninstalled')
       return
     }
     if (action === 'install') {
-      if (installed && status.state !== 'error') return
+      if (installed && status.state !== 'error' && (!component || component.directory())) return
       publish('installing')
       if (service) await stop()
     } else if (!installed || (action === 'show' && !placement)) return
     if (!service) {
       if (action !== 'install') publish('starting')
-      if (prepare) {
-        try { await prepare(signal) } catch { return publish('error', 'runtime') }
+      if (component || prepare) {
+        try {
+          if (component) runtime = await component.ensure()
+          else await prepare(signal)
+          signal.throwIfAborted()
+        } catch (error) {
+          if (['paused', 'cancelled'].includes(error.code)) return publish(installed ? 'stopped' : 'uninstalled')
+          return publish(signal.aborted ? installed ? 'stopped' : 'uninstalled' : 'error', signal.aborted ? undefined : 'runtime')
+        }
       }
       if (!required.every(name => existsSync(join(runtime, name)))) return publish('error', 'runtime')
       if (action === 'install') {
@@ -422,8 +431,15 @@ export function createFlowHost({
         publish('stopped')
         return
       }
-      const current = await launch(root, runtime, signal, invokeDesktop)
+      let current
+      try {
+        current = await launch(root, runtime, signal, invokeDesktop, distributionOrigin)
+      } catch (error) {
+        if (!signal.aborted) await component?.rollback()
+        throw error
+      }
       service = current
+      await component?.confirm()
       void current.finished.then(result => {
         if (current !== service) return
         const rect = placement
@@ -464,6 +480,7 @@ export function createFlowHost({
     if (action === 'stop' || action === 'uninstall') {
       hide()
       operation?.abort()
+      if (action === 'uninstall') void component?.interrupt('cancelled')
     }
     // Placement may change during startup. Only attach at the most recent visible rectangle.
     queue = queue.then(async () => {

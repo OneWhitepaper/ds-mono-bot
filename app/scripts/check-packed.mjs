@@ -15,7 +15,7 @@ import { crc32 } from 'node:zlib'
 import { hostExecutable } from '../src/host-process.mjs'
 import { APP_ID, APPLE_TEAM_ID, COMPUTER_USE_BUNDLE_ID, mockKeychainArgs } from '../src/legacy.mjs'
 import { collectMacAppExecutables, deriveMachOUuid, formatUuid, readMachOUuids } from './macho-uuid.mjs'
-import { isSayHandRelease } from './prepare-sayhand.mjs'
+import { readJson, fileHash } from '../src/distribution/files.mjs'
 
 const EXPECTED_MAC_HELPER_SUFFIXES = [' Helper', ' Helper (GPU)', ' Helper (Plugin)', ' Helper (Renderer)']
 
@@ -78,25 +78,6 @@ if (!existsSync(executable)) {
     join('primary-runtime', 'dependencies', 'python', ...(windows ? ['python.exe'] : ['bin', 'python3'])),
     join('primary-runtime', 'dependencies', 'node', 'bin', windows ? 'node.exe' : 'node'),
     join('office-skills', 'office', 'SKILL.md'),
-    join('momo-flow', windows ? 'bun.exe' : 'bun'),
-    join('momo-flow', 'build', 'server', 'index.js'),
-    join('momo-flow', 'build', 'server', 'momo-host.js'),
-    join('momo-flow', 'logo.ico'),
-    join('momo-flow', 'upstream.json'),
-    join('momo-flow', 'Toonflow-app.tar.gz'),
-    join('momo-flow', 'build', 'server', 'node_modules', '@firecrawl', 'anydoc-wasm', 'anydoc_wasm_bg.wasm'),
-    join('momo-flow', 'build', 'web', 'index.html'),
-    join('momo-flow', 'build', 'web', 'locales', 'keys.json'),
-    join('momo-flow', 'build', 'nodes', 'textNode.umd.js'),
-    join('momo-flow', 'build', 'tools', 'canvas.tool.js'),
-    join('momo-flow', 'build', 'mcp', 'stdio.js'),
-    join('momo-flow', 'build', 'multiTenant', 'installed.json'),
-    join('momo-flow', 'build', 'ext', 'canvasNode.ext.js'),
-    join('momo-flow', 'build', 'panel', 'videoRemake.panel.js'),
-    join('momo-flow', 'build', 'skills', 'canvas'),
-    join('momo-flow', 'LICENSE'),
-    join('momo-flow', 'BUN-LICENSE.md'),
-    join('momo-flow', 'THIRD-PARTY-NOTICES.txt'),
     join(unpacked, 'node_modules', '@deepseek-ai', 'libreoffice-kit', 'lib', 'cli.js'),
     join(unpacked, 'node_modules', 'ds-bot', 'office.js'),
     join(unpacked, 'node_modules', 'ds-bot', 'package.json'),
@@ -110,8 +91,17 @@ if (!existsSync(executable)) {
     join(unpacked, 'node_modules', '@jitl', 'quickjs-ffi-types', 'package.json'),
   ]
   const missing = required.filter((entry) => !existsSync(join(resources, entry)))
-  if (windows && process.arch === 'x64' && !await isSayHandRelease(join(resources, 'sayhand'))) {
-    throw new Error('The packaged SayHand runtime does not match the MoMo build.')
+  for (const directory of ['sayhand', 'momo-flow']) {
+    if (existsSync(join(resources, directory))) throw new Error('Unexpected bundled component ' + directory)
+  }
+  const packages = fileURLToPath(new URL('../.build/component-packages/', import.meta.url))
+  const index = await readJson(join(packages, 'components.json'))
+  const ids = windows && process.arch === 'x64' ? ['momo-flow', 'momo-go'] : ['momo-flow']
+  for (const id of ids) {
+    const entry = index?.artifacts?.find(row => row.id === id && row.arch === process.arch && row.platform === process.platform)
+    if (!entry || await fileHash(join(packages, basename(entry.path))) !== entry.sha256) {
+      throw new Error('Missing or invalid component package ' + id)
+    }
   }
   // The native helper has its own MoMo identity and Developer ID signature.
   if (process.platform === 'darwin') {
@@ -373,6 +363,23 @@ function runInHost(app, what, script, timeout) {
   })
   if (result.error || result.status !== 0) throw new Error(`packaged ${what} failed (exit ${String(result.status)}, signal ${String(result.signal)}): ${result.error?.message ?? ''}\n${result.stderr ?? ''}`)
   console.log(result.stdout.trim())
+}
+
+function checkDistribution(app) {
+  runInHost(app, 'component distribution', `
+    const { dirname } = require('node:path')
+    const { pathToFileURL } = require('node:url')
+    const here = dirname(appRequire.resolve('./src/main.mjs'))
+    const distribution = pathToFileURL(appRequire.resolve('./src/distribution/bridge.mjs'))
+    import(distribution).then(({ loadDistribution }) => {
+      const config = loadDistribution({ isPackaged: true }, here)
+      assert.ok(config.key, 'missing component verification key')
+      if (process.env.MOMO_DISTRIBUTION_RELEASE === '1') assert.equal(new URL(config.origin).protocol, 'https:')
+      if (process.platform === 'win32' && process.arch === 'x64') assert.match(config.goExecutable, /^[a-f0-9]{64}$/)
+      assert.equal(typeof appRequire('tar').extract, 'function')
+      console.log('check-packed: distribution verification key and archive reader passed')
+    }).catch(error => { console.error(error); process.exit(1) })
+  `, 30_000)
 }
 
 function checkSharp(app) {
@@ -1268,6 +1275,7 @@ let problems = []
 try {
   const packedApp = outsideCheckout(resolve(executable))
   checkAsarCopy(packedApp)
+  checkDistribution(packedApp)
   checkSharp(packedApp)
   checkOffice(packedApp)
   checkPlaywright(packedApp)

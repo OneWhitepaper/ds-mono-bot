@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { buildComputerHelper } from './build-computer-helper.mjs'
 import { checkLocalPlugin } from './check-local-plugin.mjs'
 import { notarizeMacApp } from './notarize-macos.mjs'
+import { prepareDistribution } from './distribution.mjs'
 import { prepareMoMoFlow } from './prepare-momo-flow.mjs'
 import { preparePrimaryRuntime, runtimeTarget } from './prepare-runtime.mjs'
 import { prepareSayHand as buildSayHand } from './prepare-sayhand.mjs'
@@ -51,6 +52,7 @@ export async function beforePack(context, prepare = preparePrimaryRuntime, exist
   notarizeHelper = notarizeMacApp,
   checkPlugin = checkLocalPlugin,
   prepareFlow = prepareMoMoFlow,
+  distribute = prepareDistribution,
   prepareSayHand = buildSayHand,
   env = process.env,
 } = {}) {
@@ -78,5 +80,6 @@ export async function beforePack(context, prepare = preparePrimaryRuntime, exist
   }
   if (runtime.target === 'win-x64') await prepareSayHand()
   await prepareFlow()
+  await distribute(env)
   await prepare(runtime)
 }

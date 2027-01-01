@@ -8,6 +8,7 @@ import { PopoverMenu, useAnchoredMenu } from '../../../ds-bot/src/client/ui/popo
 import { FLOW_ID, FLOW_NAME } from './momo-flow.js'
 import { FLOW_DESCRIPTION, flowError, flowText } from './momo-flow-copy.js'
 import { FlowMark } from './momo-flow-mark.js'
+import { DownloadProgress, useComponents } from './component-status.js'
 export { FlowMark } from './momo-flow-mark.js'
 
 function FlowManagement({ plugin }) {
@@ -44,8 +45,11 @@ function FlowManagement({ plugin }) {
 }
 
 export function FlowPluginRow({ plugin, readOnly, onOpen }) {
+  const { items, command } = useComponents(true)
+  const item = items[FLOW_ID]
   const { installed, busy, state, error, request } = plugin
-  const description = flowText(FLOW_DESCRIPTION)
+  const description = [flowText(FLOW_DESCRIPTION), item?.availableVersion,
+    item?.size && (item.size / 1048576).toFixed(1) + ' MiB'].filter(Boolean).join(' · ')
   const install = () => void request(error === 'connection' ? 'status' : 'install')
   return h('div', { 'data-plugin-bundle': FLOW_ID },
     h('div', { className: 'bt-cap-page-item' },
@@ -54,8 +58,10 @@ export function FlowPluginRow({ plugin, readOnly, onOpen }) {
       installed
         ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', disabled: busy, onClick: onOpen },
           h(ChevronRightIcon), t('Open'))
+        : item && item.state !== 'idle' ? null
         : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: install },
           state === 'installing' ? t('Installing…') : error ? t('Retry') : t('Install')),
       installed && !readOnly ? h(FlowManagement, { plugin }) : null),
-    error ? h(StatusAlert, { error: flowError(error) }) : null)
+    h(DownloadProgress, { item, command, readOnly }),
+    error && (!item || item.state === 'idle') ? h(StatusAlert, { error: flowError(error) }) : null)
 }

@@ -3,6 +3,7 @@ import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export const sayHandSource = '1c0dc91f48ef2a1f18515fe2997c22080aa5c786'
+export const sayHandVersion = '0.2.0'
 export const sayHandManifest = 'momo-build.json'
 const checksums = {
   'sayhand.exe': '42dbc01da16cda7bfb009e0542e93ee1f1c193ba7706d91eb0c9c966bf0f7645',
@@ -26,7 +27,7 @@ export const upstreamFiles = Object.keys(checksums)
 export const sayHandFiles = [...upstreamFiles, ...Object.keys(wakeFiles)]
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 
-// Only read the manifest beside MoMo's bundled runtime, never from the writable profile.
+// Read this manifest only from a build or a verified runtime, never from the writable app directory.
 export async function sayHandExecutable(runtime, extension) {
   try {
     const path = join(runtime, sayHandManifest)

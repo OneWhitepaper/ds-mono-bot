@@ -67,6 +67,14 @@ if (startPage !== undefined) {
     teamWorkspaceChanged: (path) => { ipcRenderer.send('ds-bot:team-workspace', String(path)) },
     applicationMenu: (id, rect) => ipcRenderer.invoke('ds-bot:application-menu', id, { x: rect.x, y: rect.y }),
     pickPluginSource: (kind) => ipcRenderer.invoke('ds-bot:plugin-pick-source', kind),
+    components: {
+      command: (id, action) => ipcRenderer.invoke('ds-bot:components', id, action),
+      onStatus(run) {
+        const handler = (_event, value) => run(value)
+        ipcRenderer.on('ds-bot:components-status', handler)
+        return () => ipcRenderer.removeListener('ds-bot:components-status', handler)
+      },
+    },
     sayHand: {
       status: () => ipcRenderer.invoke('ds-bot:sayhand', 'status'),
       start: () => ipcRenderer.invoke('ds-bot:sayhand', 'start'),

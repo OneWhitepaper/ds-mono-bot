@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import extractZip from 'extract-zip'
 import { downloadArchive, downloadPrimaryRuntimeAsset } from './prepare-runtime.mjs'
-import { digest, matchesReleaseFile, sayHandExecutable, sayHandFiles, sayHandManifest, sayHandSource, upstreamFiles, wakeFiles } from '../src/sayhand-release.mjs'
+import { digest, matchesReleaseFile, sayHandExecutable, sayHandFiles, sayHandManifest, sayHandSource, sayHandVersion as version, upstreamFiles, wakeFiles } from '../src/sayhand-release.mjs'
 
 const build = fileURLToPath(new URL('../build/', import.meta.url))
 const upstream = fileURLToPath(new URL('../../plugins/SayHand/', import.meta.url))
@@ -14,7 +14,6 @@ const native = fileURLToPath(new URL('../native/sayhand/', import.meta.url))
 const rustFiles = ['relay.rs', 'keyword.rs', 'wake.rs']
 const inputs = ['integration.patch', ...rustFiles, 'relay.js', 'relay.css']
 const defaultCache = process.env.DS_BOT_RUNTIME_CACHE ?? join(build, 'runtime-cache')
-const version = '0.2.0'
 const directory = `sayhand-${version}-windows-x64`
 const release = `https://github.com/Lenfaa/SayHand/releases/download/v${version}/${directory}.zip`
 const asset = 'https://api.github.com/repos/Lenfaa/SayHand/releases/assets/952421705'

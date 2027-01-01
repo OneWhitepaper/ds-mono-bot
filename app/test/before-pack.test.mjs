@@ -10,7 +10,7 @@ import { prepareSayHand } from '../scripts/prepare-sayhand.mjs'
 
 function beforePack(context, prepare, exists, options) {
   return runBeforePack(context, prepare, exists, {
-    checkPlugin: async () => {}, prepareFlow: async () => {}, prepareSayHand: async () => {}, ...options,
+    checkPlugin: async () => {}, distribute: async () => {}, prepareFlow: async () => {}, prepareSayHand: async () => {}, ...options,
   })
 }
 

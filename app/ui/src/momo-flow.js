@@ -3,6 +3,7 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { flowError } from './momo-flow-copy.js'
 import { MAIN_PANEL_SLOT, slots } from './slots.js'
 import { watchEmbeddedPanel } from './embedded-panel.js'
+import { DownloadProgress, useComponents } from './component-status.js'
 
 export const FLOW_ID = 'momo-flow'
 export const FLOW_NAME = 'MoMo Flow'
@@ -55,6 +56,8 @@ export function useFlowPlugin(openAccount) {
 }
 
 export function FlowPage({ plugin, covered }) {
+  const { items, command } = useComponents()
+  const item = items[FLOW_ID]
   const panel = useRef(null)
   const { request, state, error } = plugin
   const failed = state === 'error'
@@ -62,7 +65,9 @@ export function FlowPage({ plugin, covered }) {
     if (!covered && !failed) return watchEmbeddedPanel(panel.current, request)
   }, [covered, failed, request])
   return h('section', { className: 'dsb-flow-panel', ref: panel, 'aria-label': FLOW_NAME },
-    failed ? h('div', { className: 'bt-empty' },
+    item && item.state !== 'idle' && state !== 'running'
+      ? h(DownloadProgress, { item, command, onResume: () => request('start') })
+      : failed ? h('div', { className: 'bt-empty' },
       h('p', { role: 'alert' }, flowError(error)),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => void request('start') }, t('Retry')))
       : state !== 'running' ? h('p', { className: 'bt-empty', role: 'status' }, t('Loading…')) : null)

@@ -784,6 +784,7 @@ export async function listGitHubRollbackVersions(provider, { currentVersion, loc
  * SemVer across Alpha and Stable releases consistently with MoMo bot's channel policy.
  */
 export function patchElectronUpdaterProvider(provider, {
+  distribution,
   currentVersion,
   getChannel,
   getPinnedTarget = null,
@@ -808,7 +809,26 @@ export function patchElectronUpdaterProvider(provider, {
   }
   const resolveChannel = () => normalizeUpdateChannel(getChannel?.()) ?? defaultUpdateChannel(resolveCurrentVersion())
 
-  if (isGitHubProvider(provider)) {
+  if (distribution) {
+    provider.getLatestVersion = async () => {
+      const current = resolveCurrentVersion()
+      const channel = resolveChannel()
+      const pinned = getPinnedTarget?.()
+      const records = await distribution.list()
+      if (pinned) {
+        const target = records.find(row => row.version === pinned.version)
+        if (!target || !isRollbackEligible(target.version, current) || !await isPinnedUpdateSupported(provider, target)) {
+          throw new Error('Unavailable rollback version')
+        }
+        return target
+      }
+      for (const info of records) {
+        if (info.prerelease && channel !== 'alpha') continue
+        if (isEligibleUpdate(info.version, current, channel) && await isCandidateNativelyAvailable(provider, info, nativeCheck)) return info
+      }
+      return noUpdateInfo(current)
+    }
+  } else if (isGitHubProvider(provider)) {
     provider.getLatestVersion = () => {
       const pinned = typeof getPinnedTarget === 'function' ? getPinnedTarget() : null
       if (pinned !== null && pinned !== undefined) {
@@ -860,6 +880,7 @@ const activeProviderInstalls = new WeakMap()
  * `.resolveTag` attached for version rollback discovery).
  */
 export function installChannelAwareProvider(updater, {
+  distribution,
   currentVersion,
   getChannel,
   getPinnedTarget = null,
@@ -947,6 +968,7 @@ export function installChannelAwareProvider(updater, {
     if (!isActive()) return callCurrentOrOrig()
     if (client && !client.__dsbChannelPatched) {
       const unpatch = patchElectronUpdaterProvider(client, {
+        distribution,
         currentVersion,
         getChannel,
         getPinnedTarget,
@@ -1001,6 +1023,15 @@ export function installChannelAwareProvider(updater, {
   cleanup.listVersions = async ({ fresh = false, locale } = {}) => {
     if (!isActive()) return { supported: false, canInstall: false, versions: [] }
     const localeKey = typeof locale === 'string' ? locale : ''
+    if (distribution) {
+      const entries = await distribution.list()
+      const versions = entries.filter(row => isRollbackEligible(row.version, currentVersion)).map(row => ({
+        version: row.version, tag: row.tag, prerelease: row.prerelease, publishedAt: row.releaseDate,
+        summary: summarizeReleaseNotes(row.releaseNotes, { maxItems: 1, maxChars: 140, locale }),
+        page: row.path, canInstall: true,
+      }))
+      return { supported: true, canInstall: true, versions }
+    }
     const client = await ensureClient()
     if (!isActive() || !client || !isGitHubProvider(client)) {
       rollbackListGen += 1

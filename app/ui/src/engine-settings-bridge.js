@@ -6,6 +6,8 @@ import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { PAGE_LOADING } from '../../../ds-bot/src/client/motion.js'
 import { LANGUAGE_OPTIONS, getAppLocale } from './locale.js'
+import { DownloadIcon } from '../../../ds-bot/src/client/icons.js'
+import { DownloadsPage, downloadsLabel } from './component-downloads.js'
 import { pluginRuntime, usePlugins } from './plugin-runtime.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 export { createRetryableLazy }
@@ -193,6 +195,10 @@ export function applyEngineSettingsPlugin(ctx, { loadEngineSettings = defaultLoa
   ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'account', priority: 10, meta: { labelKey: 'Account' } }, LazyAccountSection)
   ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'web-search', priority: 15, meta: { labelKey: 'Web search' } }, LazyWebSearchSection)
   ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'plugins', priority: 20, meta: { labelKey: 'Plugins' } }, LazyPluginsSection)
+  if (globalThis.dsBotApp?.components) {
+    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'components', priority: 22, meta: { label: downloadsLabel, sync: true } }, DownloadsPage)
+    ctx.slot({ name: SETTINGS_SECTION_ICON_SLOT, id: 'components', priority: 22, meta: { sync: true } }, DownloadIcon)
+  }
   ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'engine-diagnostics', priority: 25, meta: { labelKey: 'Engine diagnostics' } }, LazyEngineDiagnosticsSection)
   ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'agent-presets', priority: 30, meta: { labelKey: 'Agent presets' } }, LazyAgentPresetsSection)
   ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'archived-sessions', priority: 40, meta: { labelKey: 'Archived sessions', surface: 'agent' } }, LazyArchivedSessionsSection)

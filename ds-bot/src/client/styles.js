@@ -41,26 +41,26 @@ ${Object.entries(INKS).map(([name, [, dark]]) => `body[data-ds-dark-theme]{--bt-
 .bt-momo-art{display:block;flex:none;object-fit:contain}
 .bt-momo-cat{line-height:0}
 .bt-momo-cat>.bt-mark{display:block}
-.bt-mark[data-shape=momo-cat]{--bt-delay:0s;--bt-fidget-delay:0s;--bt-gx:0;--bt-gy:0}
+.bt-mark[data-plush]{--bt-delay:0s;--bt-fidget-delay:0s;--bt-gx:0;--bt-gy:0}
 ${Object.entries(ACCENTS).map(([name, [light, dark]]) => `body{--bt-preset-${name}:${light}}body[data-ds-dark-theme]{--bt-preset-${name}:${dark}}`).join('')}
 .bt-mark{display:inline-block;flex:none;position:relative;line-height:0}
 .bt-mark svg{width:100%;height:100%;overflow:visible}
 .bt-mark-img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;box-shadow:inset 0 0 0 1px var(--bt-line)}
-.bt-mark[data-shape=momo-cat] .bt-b,.bt-mark[data-shape=momo-cat] .bt-eye,.bt-mark[data-shape=momo-cat] .bt-eyes,.bt-mark[data-shape=momo-cat] .bt-gaze{transform-box:fill-box}
-.bt-mark[data-shape=momo-cat] .bt-b{transform-origin:50% 100%}
-.bt-mark[data-shape=momo-cat] .bt-eye,.bt-mark[data-shape=momo-cat] .bt-eyes{transform-origin:center}
+.bt-mark[data-plush] .bt-b,.bt-mark[data-plush] .bt-eye,.bt-mark[data-plush] .bt-eyes,.bt-mark[data-plush] .bt-gaze{transform-box:fill-box}
+.bt-mark[data-plush] .bt-b{transform-origin:50% 100%}
+.bt-mark[data-plush] .bt-eye,.bt-mark[data-plush] .bt-eyes{transform-origin:center}
 /* The tail's wrapper places its origin at the plush body's attachment point. */
-.bt-mark[data-shape=momo-cat] .bt-momo-tail{transform-box:view-box;transform-origin:0 0}
+.bt-mark[data-plush] .bt-momo-tail{transform-box:view-box;transform-origin:0 0}
 /* Motion levels (Settings → Bots → Animation) set body[data-bt-motion]: quiet moves a
    mark only for its state; normal, the default, adds petting, pokes and eyes that follow
    the pointer; lively adds blinks and fidgets at rest and a question riding on the head. */
-body[data-bt-motion=lively] .bt-mark[data-shape=momo-cat][data-live]:is([data-state=idle],[data-state=alert]) .bt-eye{animation:bt-blink-idle 5s linear infinite;animation-delay:var(--bt-delay,0s)}
-body[data-bt-motion=lively] .bt-mark[data-shape=momo-cat][data-live][data-state=idle]:is([data-fidget=hop],[data-fidget=sway],[data-fidget=stretch]) :is(.bt-b,.bt-mark-img){animation:var(--bt-fidget) 9s ease-in-out var(--bt-fidget-delay,0s) infinite}
-body[data-bt-motion=lively] .bt-mark[data-shape=momo-cat][data-live][data-state=idle][data-fidget=hop]{--bt-fidget:bt-fidget-hop}
-body[data-bt-motion=lively] .bt-mark[data-shape=momo-cat][data-live][data-state=idle][data-fidget=sway]{--bt-fidget:bt-fidget-sway}
-body[data-bt-motion=lively] .bt-mark[data-shape=momo-cat][data-live][data-state=idle][data-fidget=stretch]{--bt-fidget:bt-fidget-stretch}
-body[data-bt-motion=lively] .bt-mark[data-shape=momo-cat][data-live][data-state=idle][data-fidget=look] .bt-eyes{animation:bt-fidget-look 9s ease-in-out var(--bt-fidget-delay,0s) infinite}
-body[data-bt-motion=lively] .bt-mark[data-shape=momo-cat][data-live][data-shape=momo-cat][data-state=idle] .bt-momo-tail{--bt-tail-arc:4deg;animation:bt-tail-sway 3.8s ease-in-out var(--bt-delay,0s) infinite}
+body[data-bt-motion=lively] .bt-mark[data-plush][data-live]:is([data-state=idle],[data-state=alert]) .bt-eye{animation:bt-blink-idle 5s linear infinite;animation-delay:var(--bt-delay,0s)}
+body[data-bt-motion=lively] .bt-mark[data-plush][data-live][data-state=idle]:is([data-fidget=hop],[data-fidget=sway],[data-fidget=stretch]) :is(.bt-b,.bt-mark-img){animation:var(--bt-fidget) 9s ease-in-out var(--bt-fidget-delay,0s) infinite}
+body[data-bt-motion=lively] .bt-mark[data-plush][data-live][data-state=idle][data-fidget=hop]{--bt-fidget:bt-fidget-hop}
+body[data-bt-motion=lively] .bt-mark[data-plush][data-live][data-state=idle][data-fidget=sway]{--bt-fidget:bt-fidget-sway}
+body[data-bt-motion=lively] .bt-mark[data-plush][data-live][data-state=idle][data-fidget=stretch]{--bt-fidget:bt-fidget-stretch}
+body[data-bt-motion=lively] .bt-mark[data-plush][data-live][data-state=idle][data-fidget=look] .bt-eyes{animation:bt-fidget-look 9s ease-in-out var(--bt-fidget-delay,0s) infinite}
+body[data-bt-motion=lively] .bt-mark[data-plush][data-live][data-plush][data-state=idle] .bt-momo-tail{--bt-tail-arc:4deg;animation:bt-tail-sway 3.8s ease-in-out var(--bt-delay,0s) infinite}
 @keyframes bt-fidget-hop{0%,8%,100%{transform:none}3%{transform:translateY(-10%) scale(.97,1.04)}5.5%{transform:translateY(0) scale(1.05,.95)}}
 @keyframes bt-fidget-sway{0%,10%,100%{transform:none}2.5%{transform:rotate(-8deg)}5%{transform:rotate(7deg)}7.5%{transform:rotate(-3deg)}}
 @keyframes bt-fidget-stretch{0%,9%,100%{transform:none}4%{transform:scale(.94,1.08)}7%{transform:scale(1.03,.97)}}
@@ -86,56 +86,55 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 /* Petting: with the pointer on a sidebar avatar or just around it (a ring a fifth of its
    size wide), a resting mark leans into the pointer and keeps nuzzling it, its eyes
    closed in a happy arc, and springs back when the pointer leaves. */
-:is(.bt-row,.bt-tile)>:is(.bt-mark[data-shape=momo-cat],.bt-cluster)::before{content:'';position:absolute;inset:-20%;border-radius:50%}
-.bt-mark[data-shape=momo-cat][data-live] .bt-b,.bt-mark[data-shape=momo-cat][data-live] .bt-mark-img{transition:${spring(SPRING_SHAPE, 'rotate', 'translate', 'scale')}}
-.bt-mark[data-shape=momo-cat][data-live] .bt-eye{transition:scale var(--bt-spring-tap, .14s ease-in)}
-.bt-mark[data-shape=momo-cat][data-live] .bt-eye-happy{transition:opacity .12s ease-out}
-body:not([data-bt-motion=quiet]) :is(.bt-row,.bt-tile)>:is(.bt-mark[data-shape=momo-cat],.bt-cluster):hover .bt-mark[data-shape=momo-cat][data-live]:is([data-state=idle],[data-state=alert]):not(.bt-mark-poke) :is(.bt-b,.bt-mark-img){rotate:8deg;translate:5% -1%;animation:bt-nuzzle .78s ease-in-out .32s infinite}
-body:not([data-bt-motion=quiet]) :is(.bt-row,.bt-tile)>:is(.bt-mark[data-shape=momo-cat],.bt-cluster):hover .bt-mark[data-shape=momo-cat][data-live]:is([data-state=idle],[data-state=alert]) .bt-eye{scale:1 0;animation:none}
-body:not([data-bt-motion=quiet]) :is(.bt-row,.bt-tile)>:is(.bt-mark[data-shape=momo-cat],.bt-cluster):hover .bt-mark[data-shape=momo-cat][data-live]:is([data-state=idle],[data-state=alert]) .bt-eye-happy{opacity:1;transition-delay:.1s}
+.bt-mark[data-plush][data-live] .bt-b,.bt-mark[data-plush][data-live] .bt-mark-img{transition:${spring(SPRING_SHAPE, 'rotate', 'translate', 'scale')}}
+.bt-mark[data-plush][data-live] .bt-eye{transition:scale var(--bt-spring-tap, .14s ease-in)}
+.bt-mark[data-plush][data-live] .bt-eye-happy{transition:opacity .12s ease-out}
+body:not([data-bt-motion=quiet]) :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-mark[data-plush][data-live]:is([data-state=idle],[data-state=alert]):not(.bt-mark-poke) :is(.bt-b,.bt-mark-img){rotate:8deg;translate:5% -1%;animation:bt-nuzzle .78s ease-in-out .32s infinite}
+body:not([data-bt-motion=quiet]) :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-mark[data-plush][data-live]:is([data-state=idle],[data-state=alert]) .bt-eye{scale:1 0;animation:none}
+body:not([data-bt-motion=quiet]) :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-mark[data-plush][data-live]:is([data-state=idle],[data-state=alert]) .bt-eye-happy{opacity:1;transition-delay:.1s}
 @keyframes bt-nuzzle{50%{rotate:14deg;translate:8% -3%;scale:1.03 .97}}
-.bt-mark[data-shape=momo-cat][data-gaze] .bt-b{translate:calc(var(--bt-gx,0) * 5%) calc(var(--bt-gy,0) * 4%);transition:translate var(--bt-spring-tap, .18s ease-out)}
-.bt-mark[data-shape=momo-cat][data-gaze] .bt-gaze{transform:translate(calc(var(--bt-gx,0) * 12%),calc(var(--bt-gy,0) * 11%));transition:transform var(--bt-spring-tap, .18s ease-out)}
-body[data-bt-motion=quiet] .bt-mark[data-shape=momo-cat][data-gaze] .bt-b,body[data-bt-effects=reduced] .bt-mark[data-shape=momo-cat][data-gaze] .bt-b,body[data-bt-effects=off] .bt-mark[data-shape=momo-cat][data-gaze] .bt-b{translate:none}
-body[data-bt-motion=quiet] .bt-mark[data-shape=momo-cat][data-gaze] .bt-gaze,body[data-bt-effects=reduced] .bt-mark[data-shape=momo-cat][data-gaze] .bt-gaze,body[data-bt-effects=off] .bt-mark[data-shape=momo-cat][data-gaze] .bt-gaze{transform:none}
-.bt-mark[data-shape=momo-cat][data-state=thinking] .bt-b{animation:bt-ponder 2.2s ease-in-out infinite}
-.bt-mark[data-shape=momo-cat][data-state=thinking] .bt-eyes{animation:bt-squint 2.2s ease-in-out infinite}
-.bt-mark[data-shape=momo-cat][data-state=searching] .bt-b{animation:bt-seek 1s ease-in-out infinite}
-.bt-mark[data-shape=momo-cat][data-state=searching] .bt-eyes{animation:bt-scan 1.6s ease-in-out infinite}
-.bt-mark[data-shape=momo-cat][data-state=working] .bt-b{animation:bt-bob 1.6s ease-in-out infinite}
-.bt-mark[data-shape=momo-cat][data-state=working]:is([data-shape=star],[data-shape=hex],[data-shape=plus],[data-shape=gem],[data-shape=magnet],[data-shape=ring]) .bt-b{animation:bt-wiggle 1.4s ease-in-out infinite;transform-origin:50% 50%}
-.bt-mark[data-shape=momo-cat][data-state=working]:is([data-shape=gumdrop],[data-shape=peanut],[data-shape=cushion],[data-shape=squircle],[data-shape=moon],[data-shape=wave]) .bt-b{animation:bt-squash 1.2s ease-in-out infinite}
-.bt-mark[data-shape=momo-cat][data-state=working] .bt-eye{animation:bt-blink 2.4s ease-in-out infinite}
-.bt-mark[data-shape=momo-cat][data-state=sending] .bt-b{animation:bt-dash 1.1s ${CHARACTER_STRETCH_EASING} infinite}
+.bt-mark[data-plush][data-gaze] .bt-b{translate:calc(var(--bt-gx,0) * 5%) calc(var(--bt-gy,0) * 4%);transition:translate var(--bt-spring-tap, .18s ease-out)}
+.bt-mark[data-plush][data-gaze] .bt-gaze{transform:translate(calc(var(--bt-gx,0) * 12%),calc(var(--bt-gy,0) * 11%));transition:transform var(--bt-spring-tap, .18s ease-out)}
+body[data-bt-motion=quiet] .bt-mark[data-plush][data-gaze] .bt-b,body[data-bt-effects=reduced] .bt-mark[data-plush][data-gaze] .bt-b,body[data-bt-effects=off] .bt-mark[data-plush][data-gaze] .bt-b{translate:none}
+body[data-bt-motion=quiet] .bt-mark[data-plush][data-gaze] .bt-gaze,body[data-bt-effects=reduced] .bt-mark[data-plush][data-gaze] .bt-gaze,body[data-bt-effects=off] .bt-mark[data-plush][data-gaze] .bt-gaze{transform:none}
+.bt-mark[data-plush][data-state=thinking] .bt-b{animation:bt-ponder 2.2s ease-in-out infinite}
+.bt-mark[data-plush][data-state=thinking] .bt-eyes{animation:bt-squint 2.2s ease-in-out infinite}
+.bt-mark[data-plush][data-state=searching] .bt-b{animation:bt-seek 1s ease-in-out infinite}
+.bt-mark[data-plush][data-state=searching] .bt-eyes{animation:bt-scan 1.6s ease-in-out infinite}
+.bt-mark[data-plush][data-state=working] .bt-b{animation:bt-bob 1.6s ease-in-out infinite}
+.bt-mark[data-plush][data-state=working]:is([data-shape=star],[data-shape=hex],[data-shape=plus],[data-shape=gem],[data-shape=magnet],[data-shape=ring]) .bt-b{animation:bt-wiggle 1.4s ease-in-out infinite;transform-origin:50% 50%}
+.bt-mark[data-plush][data-state=working]:is([data-shape=gumdrop],[data-shape=peanut],[data-shape=cushion],[data-shape=squircle],[data-shape=moon],[data-shape=wave]) .bt-b{animation:bt-squash 1.2s ease-in-out infinite}
+.bt-mark[data-plush][data-state=working] .bt-eye{animation:bt-blink 2.4s ease-in-out infinite}
+.bt-mark[data-plush][data-state=sending] .bt-b{animation:bt-dash 1.1s ${CHARACTER_STRETCH_EASING} infinite}
 /* Waiting for teammates to hand back work circles like coordinating them. */
-.bt-mark[data-shape=momo-cat]:is([data-state=orbit],[data-state=waiting]) .bt-b{animation:bt-sway 2.6s ease-in-out infinite;transform-origin:50% 50%}
-.bt-mark[data-shape=momo-cat]:is([data-state=orbit],[data-state=waiting]) .bt-eyes{animation:bt-roll 2.6s linear infinite}
+.bt-mark[data-plush]:is([data-state=orbit],[data-state=waiting]) .bt-b{animation:bt-sway 2.6s ease-in-out infinite;transform-origin:50% 50%}
+.bt-mark[data-plush]:is([data-state=orbit],[data-state=waiting]) .bt-eyes{animation:bt-roll 2.6s linear infinite}
 /* A question for you hops twice when it arrives and the badge keeps it in view after;
    a lively mark keeps hopping. */
-.bt-mark[data-shape=momo-cat][data-state=alert] .bt-b{animation:bt-hop 1.3s ${CHARACTER_HOP_EASING} 2}
+.bt-mark[data-plush][data-state=alert] .bt-b{animation:bt-hop 1.3s ${CHARACTER_HOP_EASING} 2}
 .bt-mark[data-shape=image]:not([data-state=idle]) .bt-mark-img{animation:bt-bob 1.6s ease-in-out infinite}
 .bt-mark[data-shape=image][data-state=alert] .bt-mark-img{animation:bt-hop 1.3s ${CHARACTER_HOP_EASING} 2}
-body[data-bt-motion=lively] .bt-mark[data-shape=momo-cat][data-state=alert] :is(.bt-b,.bt-mark-img){animation-iteration-count:infinite}
-.bt-mark[data-shape=momo-cat][data-state=done] .bt-b{animation:bt-done 1.8s linear 1}
+body[data-bt-motion=lively] .bt-mark[data-plush][data-state=alert] :is(.bt-b,.bt-mark-img){animation-iteration-count:infinite}
+.bt-mark[data-plush][data-state=done] .bt-b{animation:bt-done 1.8s linear 1}
 .bt-mark[data-shape=image][data-state=done] .bt-mark-img{animation:bt-done 1.8s linear 1;transform-origin:50% 100%}
-.bt-mark[data-shape=momo-cat][data-shape=momo-cat][data-state=done] .bt-b{animation:bt-momo-done 1.8s ease-in-out 1}
-.bt-mark[data-shape=momo-cat][data-shape=momo-cat]:is([data-state=thinking],[data-state=searching],[data-state=working],[data-state=sending],[data-state=orbit],[data-state=waiting]) .bt-momo-tail{animation:bt-tail-sway var(--bt-tail-period,2.6s) ease-in-out infinite}
-.bt-mark[data-shape=momo-cat][data-shape=momo-cat][data-state=thinking]{--bt-tail-arc:4deg;--bt-tail-period:3.2s}
-.bt-mark[data-shape=momo-cat][data-shape=momo-cat][data-state=searching]{--bt-tail-arc:7deg;--bt-tail-period:1.6s}
-.bt-mark[data-shape=momo-cat][data-shape=momo-cat][data-state=working]{--bt-tail-arc:6deg;--bt-tail-period:1.6s}
-.bt-mark[data-shape=momo-cat][data-shape=momo-cat][data-state=sending]{--bt-tail-arc:9deg;--bt-tail-period:1.1s}
-.bt-mark[data-shape=momo-cat][data-shape=momo-cat]:is([data-state=orbit],[data-state=waiting]){--bt-tail-arc:5deg}
-.bt-mark[data-shape=momo-cat][data-shape=momo-cat][data-state=alert] .bt-momo-tail{--bt-tail-arc:10deg;animation:bt-tail-sway 1.3s ease-in-out 2}
-body[data-bt-motion=lively] .bt-mark[data-shape=momo-cat][data-shape=momo-cat][data-state=alert] .bt-momo-tail{animation-iteration-count:infinite}
-.bt-mark[data-shape=momo-cat][data-shape=momo-cat][data-state=done] .bt-momo-tail{--bt-tail-arc:11deg;animation:bt-tail-sway 1.8s ease-in-out 1}
+.bt-mark[data-plush][data-plush][data-state=done] .bt-b{animation:bt-momo-done 1.8s ease-in-out 1}
+.bt-mark[data-plush][data-plush]:is([data-state=thinking],[data-state=searching],[data-state=working],[data-state=sending],[data-state=orbit],[data-state=waiting]) .bt-momo-tail{animation:bt-tail-sway var(--bt-tail-period,2.6s) ease-in-out infinite}
+.bt-mark[data-plush][data-plush][data-state=thinking]{--bt-tail-arc:4deg;--bt-tail-period:3.2s}
+.bt-mark[data-plush][data-plush][data-state=searching]{--bt-tail-arc:7deg;--bt-tail-period:1.6s}
+.bt-mark[data-plush][data-plush][data-state=working]{--bt-tail-arc:6deg;--bt-tail-period:1.6s}
+.bt-mark[data-plush][data-plush][data-state=sending]{--bt-tail-arc:9deg;--bt-tail-period:1.1s}
+.bt-mark[data-plush][data-plush]:is([data-state=orbit],[data-state=waiting]){--bt-tail-arc:5deg}
+.bt-mark[data-plush][data-plush][data-state=alert] .bt-momo-tail{--bt-tail-arc:10deg;animation:bt-tail-sway 1.3s ease-in-out 2}
+body[data-bt-motion=lively] .bt-mark[data-plush][data-plush][data-state=alert] .bt-momo-tail{animation-iteration-count:infinite}
+.bt-mark[data-plush][data-plush][data-state=done] .bt-momo-tail{--bt-tail-arc:11deg;animation:bt-tail-sway 1.8s ease-in-out 1}
 @keyframes bt-tail-sway{0%,100%{transform:rotate(0)}25%{transform:rotate(var(--bt-tail-arc,5deg))}75%{transform:rotate(calc(var(--bt-tail-arc,5deg) * -1))}}
 @keyframes bt-momo-done{0%,56%,100%{transform:none}16%{transform:translateY(-3%) rotate(-3deg)}30%{transform:translateY(-5%) rotate(2deg)}43%{transform:translateY(-1%) rotate(-1deg)}}
 @keyframes bt-done{0%{transform:none;animation-timing-function:${CHARACTER_STRETCH_EASING}}13.3%{transform:scale(1.12,.88);animation-timing-function:${CHARACTER_STRETCH_EASING}}25.6%{transform:scale(.93,1.09);animation-timing-function:${CHARACTER_STRETCH_EASING}}37.8%{transform:scale(1.04,.97);animation-timing-function:${CHARACTER_STRETCH_EASING}}51.1%,100%{transform:none}}
 .bt-mark-poke .bt-b{animation:bt-poke .8s ${CHARACTER_HOP_EASING} 1!important;transform-origin:50% 60%!important}
 .bt-mark-poke .bt-mark-img{animation:bt-poke-img .6s ease-out 1!important}
-.bt-mark[data-shape=momo-cat][data-poke]{cursor:pointer}
+.bt-mark[data-plush][data-poke]{cursor:pointer}
 body[data-bt-motion=quiet] .bt-mark-poke :is(.bt-b,.bt-mark-img){animation:none!important}
-body[data-bt-motion=quiet] .bt-mark[data-shape=momo-cat][data-poke]{cursor:default}
+body[data-bt-motion=quiet] .bt-mark[data-plush][data-poke]{cursor:default}
 @keyframes bt-bob{0%,100%{transform:translateY(0) rotate(0)}30%{transform:translateY(-4%) rotate(-5deg)}65%{transform:translateY(0) rotate(4deg)}}
 @keyframes bt-wiggle{0%,100%{transform:rotate(0) scale(1)}25%{transform:rotate(-12deg) scale(1.04)}75%{transform:rotate(12deg) scale(1.04)}}
 @keyframes bt-squash{0%,100%{transform:scale(1,1)}30%{transform:scale(1.08,.9)}55%{transform:translateY(-4%) scale(.94,1.08)}80%{transform:scale(1.02,.98)}}
@@ -156,7 +155,7 @@ body[data-bt-motion=quiet] .bt-mark[data-shape=momo-cat][data-poke]{cursor:defau
 body[data-bt-motion=lively] .bt-momo-cat .bt-mark[data-shape=momo-cat][data-live][data-state=idle] :is(.bt-b,.bt-eyes){animation:none}
 body:not([data-bt-motion=quiet]) .bt-momo-cat .bt-mark[data-shape=momo-cat][data-live][data-state=idle] .bt-momo-tail{--bt-tail-arc:3.5deg;animation:bt-tail-sway 3.8s ease-in-out var(--bt-delay,0s) infinite}
 body:not([data-bt-motion=quiet]) .bt-momo-cat .bt-mark[data-shape=momo-cat][data-live][data-state=idle] .bt-eye{animation:bt-blink-idle 5s linear infinite;animation-delay:var(--bt-delay,0s)}
-@media (prefers-reduced-motion:reduce){.bt-mark[data-shape=momo-cat] *{animation:none!important;transition:none!important}}
+@media (prefers-reduced-motion:reduce){.bt-mark[data-plush] *{animation:none!important;transition:none!important}}
 .bt-badge{position:absolute;right:0;bottom:0;width:12px;height:12px;border-radius:50%;corner-shape:round;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 1.5px var(--bt-sidebar)}
 .bt-badge-admin{background:color-mix(in srgb,var(--bt-star) 82%,var(--bt-sidebar))}
 .bt-badge-admin svg{width:7px;height:7px}

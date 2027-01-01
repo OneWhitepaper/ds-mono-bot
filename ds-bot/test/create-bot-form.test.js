@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { COMPANION_SHAPES, DEFAULT_SHAPES } from '../src/shared/characters.js'
 
 // jsdom comes from the harness that test/harness-resolve.mjs found, like the dsh packages.
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -112,6 +113,23 @@ test('the form opens on Model API and can create at once', () => {
   assert.equal(button('Work directly').props['aria-pressed'], true)
   assert.equal(button('Local agent').props['aria-pressed'], false)
   assert.equal(button('Create').props.disabled, false)
+})
+
+test('a new Bot starts as a plush companion the team does not have yet, and never as the cat of the Main Bot', () => {
+  const team = shapes => ({ models: MODELS, bots: shapes.map((shape, index) => ({ id: `b${index}`, name: `Bot ${index}`, avatar: { shape } })) })
+  const shape = () => collect(n => n.type === 'span' && n.props.className === 'bt-mark')[0].props['data-shape']
+  const any = [...COMPANION_SHAPES, ...DEFAULT_SHAPES]
+  for (let round = 0; round < 20; round += 1) {
+    render(team([]))
+    assert.ok(COMPANION_SHAPES.includes(shape()), shape())
+    render(team(['momo-cat', 'momo-bunny', 'whale', 'momo-star']))
+    assert.equal(shape(), 'momo-bear')
+    const before = shape()
+    button('Shuffle').props.onClick()
+    assert.ok(any.includes(shape()) && shape() !== before, shape())
+    render(team(COMPANION_SHAPES))
+    assert.ok(any.includes(shape()), shape())
+  }
 })
 
 test('the full-column form owns all picker portals but the inline form leaves them to Settings', () => {

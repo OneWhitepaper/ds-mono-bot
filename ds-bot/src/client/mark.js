@@ -112,13 +112,13 @@ const PET_ZONE = ':is(.bt-row,.bt-tile)>:is(.bt-mark,.bt-cluster),.bt-pet-zone'
 // pointer), kept until the mark goes, so it plays its way back to rest instead of
 // jumping there when the state ends. Marks that follow the pointer share one listener
 // in the live clock (avatar/live.js).
-function useLive(ref, { look, image, size, state, live, gaze, pokeable, seed }) {
+function useLive(ref, { look, image, plush, size, state, live, gaze, pokeable, seed }) {
   const awake = useRef(false)
   if (live || gaze || pokeable || state !== 'idle') awake.current = true
   const shape = image ? `image:${image}` : look.shape
   useEffect(() => {
     const node = ref.current
-    if (!awake.current || !node || look.shape === 'momo-cat') return undefined
+    if (!awake.current || !node || plush) return undefined
     const def = image ? undefined : shapeOf(look.shape)
     const mark = new LiveMark(node, { look: { shape: image ? 'image' : shapeId(look.shape), color: look.color }, def, size, seed, live, state, canvas: !image, follow: gaze })
     const zone = live || pokeable ? node.parentElement?.closest(PET_ZONE) ?? (node.matches(PET_ZONE) ? node : pokeable ? node : null) : null
@@ -159,29 +159,31 @@ export const BotMark = memo(function BotMark({ bot, look: given, size = 36, stat
   const [broken, setBroken] = useState('')
   const [poked, setPoked] = useState(false)
   const image = look.image && look.image !== broken ? look.image : undefined
-  const cat = look.shape === 'momo-cat' && !image
-  useMoMoGaze(ref, cat && gaze)
+  // A plush character is one picture in layers, moved by the stylesheet instead of the live layer.
+  const plush = Boolean(shapeOf(look.shape).artwork) && !image
+  useMoMoGaze(ref, plush && gaze)
   const markState = STATES.includes(state) ? state : 'idle'
-  useLive(ref, { look, image, size, state: markState, live, gaze, pokeable, seed: fnv1a(String(bot?.id ?? look.shape)) })
+  useLive(ref, { look, image, plush, size, state: markState, live, gaze, pokeable, seed: fnv1a(String(bot?.id ?? look.shape)) })
   const common = {
     ref,
-    className: cat && poked ? 'bt-mark bt-mark-poke' : 'bt-mark',
+    className: plush && poked ? 'bt-mark bt-mark-poke' : 'bt-mark',
     'data-shape': image ? 'image' : shapeId(look.shape),
+    'data-plush': plush ? '' : undefined,
     'data-state': markState,
     'data-live': live ? '' : undefined,
     'data-poke': pokeable ? '' : undefined,
-    'data-fidget': cat && live ? ['hop', 'sway', 'stretch', 'look'][fnv1a(`${bot?.id ?? ''}:fidget`) % 4] : undefined,
-    'data-gaze': cat && gaze ? '' : undefined,
-    style: { width: size, height: size, ...(cat && live ? { '--bt-delay': `${-(fnv1a(String(bot?.id ?? '')) % 5000) / 1000}s`, '--bt-fidget-delay': `${-(fnv1a(`${bot?.id ?? ''}:when`) % 9000) / 1000}s` } : {}) },
+    'data-fidget': plush && live ? ['hop', 'sway', 'stretch', 'look'][fnv1a(`${bot?.id ?? ''}:fidget`) % 4] : undefined,
+    'data-gaze': plush && gaze ? '' : undefined,
+    style: { width: size, height: size, ...(plush && live ? { '--bt-delay': `${-(fnv1a(String(bot?.id ?? '')) % 5000) / 1000}s`, '--bt-fidget-delay': `${-(fnv1a(`${bot?.id ?? ''}:when`) % 9000) / 1000}s` } : {}) },
     role: label ? 'img' : undefined,
     'aria-label': label,
     'aria-hidden': label ? undefined : true,
     onClick: pokeable ? () => {
-      if (cat) { if (!reducedMotion() && document.body?.dataset.btMotion !== 'quiet') setPoked(true) }
+      if (plush) { if (!reducedMotion() && document.body?.dataset.btMotion !== 'quiet') setPoked(true) }
       else ref.current?.__btLive?.act(engine => engine.poke())
     } : undefined,
-    onAnimationEnd: cat && poked ? event => { if (event.animationName.startsWith('bt-poke')) setPoked(false) } : undefined,
-    onAnimationCancel: cat && poked ? () => setPoked(false) : undefined,
+    onAnimationEnd: plush && poked ? event => { if (event.animationName.startsWith('bt-poke')) setPoked(false) } : undefined,
+    onAnimationCancel: plush && poked ? () => setPoked(false) : undefined,
   }
   if (image) return h('span', common, h('img', { className: 'bt-mark-img', src: image, alt: '', draggable: false, onError: () => setBroken(image) }))
   const box = shapeOf(look.shape).size

@@ -62,6 +62,13 @@ ds-bot/dev/assets/momo-cat-source.png and momo-cat-model-sheet.png. The generate
 artwork at ds-bot/src/shared/momo-cat-art.js separates the complete front-view
 body, eyes and overlapping tail from the supplied sheet for animation.
 
+MoMo companion artwork (bunny, bear and star)
+The repository owner supplied the three companions, generated from the MoMo cat
+for the MoMo website. Source copies are preserved in
+ds-bot/dev/assets/momo-bunny.webp, momo-bear.webp and momo-star.webp. The
+generated artwork at ds-bot/src/shared/momo-companions-art.js separates the
+body, eyes and mouth of each for animation.
+
 DS Bot
 Copyright 2026 Fei2411 and the DS Bot contributors
 

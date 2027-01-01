@@ -2,7 +2,7 @@ import { createElement as h, useRef, useState } from 'react'
 import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
-import { DEFAULT_SHAPES, DEFAULT_COLORS } from '../shared/characters.js'
+import { COMPANION_SHAPES, DEFAULT_SHAPES, DEFAULT_COLORS, lookOf } from '../shared/characters.js'
 import { ChevronLeftIcon, CloseIcon } from './icons.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
@@ -18,16 +18,24 @@ import { nameProblem } from '../shared/mentions.js'
 import { WorkMode } from './work-mode.js'
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
-const randomLook = (avoid = {}) => {
-  const shapes = DEFAULT_SHAPES.filter(shape => shape !== avoid.shape)
+// The cat stays with the Main Bot, so a random look never has it.
+const RANDOM_SHAPES = [...COMPANION_SHAPES, ...DEFAULT_SHAPES]
+const randomLook = (avoid = {}, from = RANDOM_SHAPES) => {
+  const shapes = from.filter(shape => shape !== avoid.shape)
   const colors = DEFAULT_COLORS.filter(color => color !== avoid.color)
   return { shape: pick(shapes), color: pick(colors) }
+}
+// A new Bot starts as a plush companion the team does not have yet, and as any character after that.
+const startLook = (bots) => {
+  const taken = new Set(bots.map(bot => lookOf(bot).shape))
+  const free = COMPANION_SHAPES.filter(shape => !taken.has(shape))
+  return randomLook({}, free.length > 0 ? free : undefined)
 }
 
 // The new-Bot form: look, identity, workspace, then engine and model. Nothing exists until Create.
 // `inline` drops the pane's header for a form shown inside Settings.
 export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBack, onCreated, inline = false }) {
-  const [look, setLook] = useState(() => randomLook())
+  const [look, setLook] = useState(() => startLook(roster.bots))
   const [image, setImage] = useState(null)
   const [library, setLibrary] = useState(false)
   const [name, setName] = useState(start?.name ?? '')

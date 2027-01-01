@@ -31,6 +31,15 @@ The repository owner requested a complete MoMo bot brand conversion on November 
 - The loading and failure startup views use this same complete layered cat, with blinking and independent tail motion. Generate local image layers and SVG markup from the shared cat without relaxing the startup page's CSP. Preserve progress arcs, retry controls, and startup handoff; the handoff must not switch back to the purple app tile.
 - At the owner's November 29 request, new teams use the animated MoMo cat (`momo-cat`, `violet`) for the default Chief. The existing setup-look backfill uses the same default only where a saved look is missing. Preserve explicitly saved character choices and uploaded photos; update the current Chief through the normal Bot avatar settings, without a blanket migration or editing DSH data files. Sidebar, header and chat marks share the stored Bot look.
 
+## MoMo companions: bunny, bear and star
+
+- At the owner's January 2 request, the plush companions from the MoMo website are Bot characters too: **MoMo bunny** (`momo-bunny`), **MoMo bear** (`momo-bear`) and **MoMo star** (`momo-star`), right after the cat in the character picker. The website shows each as one still picture, so `ds-bot/dev/momo-companions.py` cuts it into body, eyes and mouth and lays fur from the same picture over the places they come from. The sources stay in `ds-bot/dev/assets/`, the generated artwork in `ds-bot/src/shared/momo-companions-art.js`.
+- The cat and the companions share one builder (`ds-bot/src/shared/plush.js`) and one set of motion rules. A mark with layered artwork carries `data-plush`, and the stylesheet moves every such mark the way it moved the cat; the tail rules simply find no tail on a companion. The live 3D layer stays with the flat characters, which have a model.
+- A companion's mouth moves with its eyes. Its face is small and the mouth sits close between the eyes, so eyes that moved alone would run over it.
+- Like the cat, a companion keeps the colors of its fur. The Bot color still sets its name, bubbles and the other places that use the ink.
+- The form for a new Bot starts on a companion that the team does not have yet, then on any character but the cat, which stays with the Main Bot; Shuffle draws from the same characters. A Bot created without a choice (by a Main Bot, for example) still gets its character from its id, and no existing Bot changes its look.
+- Mobile shares the character data, so the picker there offers the companions as well. Without a model, a character moves as a whole on the phone.
+
 ## Implementation plan
 
 ### 1. Desktop identity and distribution

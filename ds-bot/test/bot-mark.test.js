@@ -59,6 +59,22 @@ test('a group photo replaces its collage at all sizes and a broken photo falls b
   assert.equal(RoomAvatar({ room: { ...room, avatar: { image: `${image}AA` } }, roster }).children[0].type, 'img')
 })
 
+test('every plush character is moved by the stylesheet; a flat one and a photo are left to the live layer', () => {
+  const mark = avatar => BotMark({ bot: { id: 'b', name: 'Writer', avatar }, live: true, gaze: true })
+  for (const shape of ['momo-cat', 'momo-bunny', 'momo-bear', 'momo-star']) {
+    const { props } = mark({ shape })
+    assert.equal(props['data-shape'], shape)
+    assert.equal(props['data-plush'], '', shape)
+    assert.equal(props['data-gaze'], '', shape)
+    assert.ok(props['data-fidget'] && props.style['--bt-delay'], shape)
+    const photo = mark({ shape, image: 'data:image/png;base64,iVBORw0KGgo=' }).props
+    assert.equal(photo['data-shape'], 'image')
+    assert.equal(photo['data-plush'], undefined)
+    assert.equal(photo['data-fidget'], undefined)
+  }
+  assert.equal(mark({ shape: 'star' }).props['data-plush'], undefined)
+})
+
 test('a Bot that waits for work it handed on has a mark of its own, behind a running turn and a question', () => {
   assert.equal(botState(false, 'waiting', false), 'waiting')
   // A turn of its own runs: the turn shows, not the wait.

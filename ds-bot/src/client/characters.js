@@ -1,4 +1,5 @@
 import { MOMO_CAT } from '../shared/momo-cat.js'
+import { MOMO_COMPANIONS } from '../shared/momo-companions.js'
 import { INKS, GRADIENTS, inkName, isHex, inkFill } from './inks.js'
 import { lruGet, lruSet } from './lru.js'
 
@@ -49,10 +50,12 @@ export const SHAPE_ALIASES = Object.freeze({
   starfish: 'star',
   seahorse: 'whale',
 })
-// The picker shows 20 active characters, five to a row (4x5). A Bot with no choice gets
-// one of the friendliest non-whale shapes; the whale stays the Main Bot's.
+// The MoMo cat's plush friends; a new Bot starts as one that the team does not have yet.
+export const COMPANION_SHAPES = Object.keys(MOMO_COMPANIONS)
+// The picker shows the cat and its companions, then the 20 active characters, five to a
+// row. A Bot with no choice gets one of the friendliest non-whale shapes.
 // Slots keep the surviving shapes at their original indices so existing Bots stay stable.
-export const PICKER_SHAPES = ['momo-cat', ...Object.keys(CHARACTERS).filter(id => !LEGACY_SHAPES.has(id))]
+export const PICKER_SHAPES = ['momo-cat', ...COMPANION_SHAPES, ...Object.keys(CHARACTERS).filter(id => !LEGACY_SHAPES.has(id))]
 export const PICKER_COLUMNS = 5
 export const DEFAULT_SHAPES = ['star', 'moon', 'cloud', 'octopus', 'spark', 'bear', 'puppy', 'sprout', 'bloom', 'squircle', 'gumdrop', 'peanut', 'bunny', 'kitty', 'acorn']
 export const FALLBACK_SHAPE = 'gumdrop'
@@ -66,7 +69,7 @@ export const isColor = color => isHex(color) || Object.hasOwn(INKS, color)
 
 // Registered shapes join the characters: `body(paint)` returns SVG markup in a
 // `size` box and `eyes` lists the two capsules.
-export const SHAPES = { 'momo-cat': MOMO_CAT }
+export const SHAPES = { 'momo-cat': MOMO_CAT, ...MOMO_COMPANIONS }
 for (const [id, character] of Object.entries(CHARACTERS)) {
   const layers = (character.paints ?? [])
     .map(([d, fill, opacity]) => `<path d="${d}" fill="${fill}" fill-opacity="${opacity}"/>`)

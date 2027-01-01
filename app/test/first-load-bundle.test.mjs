@@ -125,6 +125,30 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
   assert.doesNotMatch(termSource, /shortcuts-[^"'\s]+\.js/, 'workspace-terminal chunk must not import ShortcutsDialog chunk')
 })
 
+test('the plush characters load their pictures as files instead of carrying them in start code', () => {
+  ensureFreshDist()
+  const html = readFileSync(join(distDir, 'index.html'), 'utf8')
+  const startJs = [...html.matchAll(/(?:src|href)="\.\/(assets\/[^"]+\.js)"/g)].map(match => match[1])
+  const startCode = [...collectStaticClosure(startJs).keys()].map(file => readFileSync(join(distDir, file), 'utf8')).join('\n')
+  assert.doesNotMatch(startCode, /data:image\/webp;base64/, 'a picture is inlined in start code')
+
+  // Every picture in the plugin's source is a file of the build, unchanged, and start code names it.
+  const sharedDir = join(repoDir, 'ds-bot/src/shared')
+  const files = new Map(readdirSync(join(distDir, 'assets')).filter(name => name.endsWith('.webp'))
+    .map(name => [readFileSync(join(distDir, 'assets', name)).toString('base64'), name]))
+  const artFiles = readdirSync(sharedDir).filter(name => name.endsWith('-art.js'))
+  assert.ok(artFiles.length >= 2, `expected the cat and the companions, got ${artFiles.join(', ')}`)
+  for (const art of artFiles) {
+    const pictures = [...readFileSync(join(sharedDir, art), 'utf8').matchAll(/data:image\/webp;base64,([A-Za-z0-9+/=]+)/g)].map(match => match[1])
+    assert.ok(pictures.length > 0, `${art} has no pictures`)
+    for (const [index, picture] of pictures.entries()) {
+      const file = files.get(picture)
+      assert.ok(file, `picture ${index + 1} of ${art} is not a file in ui/dist/assets/`)
+      assert.ok(startCode.includes(file), `start code does not name ${file}`)
+    }
+  }
+})
+
 test('desktop first-load eager bundle excludes non-English locales, xterm, and on-demand Settings pages', () => {
   ensureFreshDist()
   const html = readFileSync(join(distDir, 'index.html'), 'utf8')

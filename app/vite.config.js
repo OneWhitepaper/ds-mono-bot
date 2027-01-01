@@ -359,6 +359,27 @@ const dsBotEagerCss = {
   },
 }
 
+// The plush characters carry their pictures as data URLs, which suits the plugin's single
+// file. In this build that text would be start code, so each picture becomes a file that the
+// window loads when a character shows. The guard fails the build when no picture is found.
+const PLUSH_ART = /\/ds-bot\/src\/shared\/(momo-[a-z]+)-art\.js$/
+const PLUSH_PICTURE = /"data:image\/webp;base64,([A-Za-z0-9+/=]+)"/g
+const plushPictureFiles = {
+  name: 'ds-bot-plush-picture-files',
+  apply: 'build',
+  transform(code, id) {
+    const art = PLUSH_ART.exec(toVitePath(id))
+    if (!art) return null
+    let count = 0
+    const out = code.replace(PLUSH_PICTURE, (_text, data) => {
+      count += 1
+      return `import.meta.ROLLUP_FILE_URL_${this.emitFile({ type: 'asset', name: `${art[1]}-${count}.webp`, source: Buffer.from(data, 'base64') })}`
+    })
+    if (count === 0) throw new Error(`plushPictureFiles: no picture in ${toVitePath(id)}; its format changed.`)
+    return { code: out, map: null }
+  },
+}
+
 // The plugin's Bot views take DSH's interface primitives from one module; the window does
 // not load DSH's interface, so its own module stands in for that one. Settings entry/pages
 // and cold-start optional modules also alias to React.lazy wrappers in the desktop build
@@ -463,7 +484,7 @@ const ON_DEMAND_CLIENT = /ds-bot[\\/]src[\\/]client[\\/](?:icons-more|motion-con
 export default defineConfig({
   root: toVitePath(fileURLToPath(new URL('./ui', import.meta.url))),
   base: './',
-  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly],
+  plugins: [ownPrimitives, dsBotEagerCss, scaleAppCss, markdownParseOnly, plushPictureFiles],
   // The Bot views come from the plugin's interface code in ../ds-bot, which has no React
   // of its own.
   resolve: { dedupe: ['react', 'react-dom'] },

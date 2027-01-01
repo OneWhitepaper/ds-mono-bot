@@ -91,6 +91,7 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 - 形象可选 12 色：`black`、`brown`、`red`、`orange`、`yellow`、`green`、`cyan`、`blue`、`violet`、`magenta`、`gray`，外加渐变 `aurora`。
 - 强调色预设 7 色：`deepseek`、`charcoal`、`graphite`、`rose`、`sky`、`tangerine`、`cobalt`。
 - 未选颜色的新 Bot 从去掉 `black`、`gray`、`brown` 和渐变后的颜色中按 Bot id 确定性地选取；首个 Main Bot 默认为 `violet` 的 MoMo 毛绒猫（`momo-cat`）；其他 Bot 的自选形象和照片保持各自设置。
+- 毛绒形象（猫、兔子、小熊、星星）保留原图毛色，不随形象色变化；形象色仍用于名字、气泡等处。
 
 ### 2.5 颜色规则
 
@@ -214,6 +215,7 @@ Bot 形象色定义在 `inks.js`（均含浅色、深色双值）：
 ## 8. Bot 形象与动画
 
 - **原创形象**：原创三维视角纯平面剪影形象。3D 模型在 `ds-bot/src/client/avatar/models.js`，由 `ds-bot/dev/characters.mjs` 烘焙成 `characters.js` 的平面图（不手改数据，运行时不叠加暗面层，不含任何第三方厂商原型或标志）；支持用户上传自定义照片（进入可复用头像库 `bot/avatars/`）。
+- **毛绒形象**：MoMo 猫和三个伙伴（兔子 `momo-bunny`、小熊 `momo-bear`、星星 `momo-star`）是拆成身体、眼睛等图层的原图，由 `ds-bot/dev/momo-cat.py`、`ds-bot/dev/momo-companions.py` 生成，不手改数据；头像元素带 `data-plush`，由样式表而不是活头像驱动动作。新形象用 `ds-bot/src/shared/plush.js` 组装。创建 Bot 时先给团队里还没有的伙伴。
 - **徽标**：右下角圆形徽标直径 12px（工作中 8px），`1.5px` 侧栏底色描边 + `corner-shape: round`。工作中为绿点，等你批准 / 等你回答为琥珀色（`--bt-star`）；主 Bot 为实心星，群管理员为 `AdminStar`。详情面板与顶部胶囊大头像不显示徽标。
 - **活头像**（`ds-bot/src/client/avatar/`，设计见 [头像动效](../plans/2026-11-24-avatar-motion.md)）：没动过时只显示平面图；第一次要动时才构建同一 3D 模型并换成实时画面（网格 + 逐帧轮廓，画在 canvas 上），之后保留到头像卸载。静止姿态与平面图重合，切换无跳变；动作等模型建好再开始。身体能点头、歪头、压扁，转身不超过 5°（转圈除外），否则平面设计的形象会露出侧面、两眼挤到一边。眼睛贴在表面上随身体动；看向某处时眼睛在脸上平移，不出脸、不压到贴花。照片和插件形象没有模型，只整体平移、旋转、压扁。
 - **表情**：眼睛承载情绪。`face.js` 定义 15 种表情；带眼睑的眼睛一律圆角，不出现方眼；胶囊眼之间平滑过渡，换成弧线眼（开心、睡着、晕）时藏在一次眨眼后。

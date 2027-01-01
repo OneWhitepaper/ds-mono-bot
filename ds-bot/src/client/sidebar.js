@@ -2169,6 +2169,7 @@ function handoffCat() {
   const copy = document.createElement('span')
   copy.className = 'bt-mark bt-momo-art'
   copy.setAttribute('data-shape', 'momo-cat')
+  copy.setAttribute('data-plush', '')
   copy.setAttribute('data-state', 'idle')
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
   svg.setAttribute('viewBox', '0 0 100 100')

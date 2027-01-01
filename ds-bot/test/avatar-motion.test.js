@@ -15,6 +15,8 @@ import { FACES, eyePolygons, mixEye } from '../src/client/avatar/face.js'
 import { STATES } from '../src/client/avatar/states.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+// The plush characters are layered pictures, moved by the stylesheet: they have no model.
+const MODELED = PICKER_SHAPES.filter(id => !SHAPES[id].artwork)
 const REST = { x: 0, y: 0, yaw: 0, pitch: 0, roll: 0, sq: 0, scale: 0, gx: 0, gy: 0, lid: 0, pupil: 0, face: FACES.neutral, closed: [0, 0], accent: null }
 
 const box = (points) => {
@@ -45,7 +47,7 @@ test('the traced art still comes from the shared models, byte for byte', () => {
 })
 
 test('every character at rest matches its flat art, so the live layer takes over without a jump', () => {
-  for (const id of [...PICKER_SHAPES.filter(id => id !== 'momo-cat'), 'magnet', 'ring', 'gem']) {
+  for (const id of [...MODELED, 'magnet', 'ring', 'gem']) {
     const rig = rigFor(id, SHAPES[id])
     assert.ok(rig, `${id} has a rig`)
     const shapes = shapesOf(rig, REST)
@@ -604,7 +606,7 @@ const winding = (loops, x, y) => {
 }
 
 test('a glance moves the eyes across the face at their own size, and they stay on it', () => {
-  for (const id of [...PICKER_SHAPES.filter(id => id !== 'momo-cat'), 'magnet', 'ring', 'gem']) {
+  for (const id of [...MODELED, 'magnet', 'ring', 'gem']) {
     const rig = rigFor(id, SHAPES[id])
     const rest = shapesOf(rig, REST)
     const restBoxes = rest.eyes.map(box)
@@ -707,7 +709,7 @@ const tileClearance = (x, y, r = 0) => {
 test('hero flourishes (thinking dots, sleeping z, done sparkle) stay inside the sidebar tile and clear every picker shape', () => {
   const whale = rigFor('whale', SHAPES.whale)
   // Thinking dots: stay well inside the tile and near the mark's top edge, and clear every picker character.
-  for (const id of PICKER_SHAPES.filter(id => id !== 'momo-cat')) {
+  for (const id of MODELED) {
     const rig = rigFor(id, SHAPES[id])
     const engine = new Avatar({ seed: 7, size: 60, state: 'thinking' })
     let seen = 0
@@ -757,7 +759,7 @@ test('hero flourishes (thinking dots, sleeping z, done sparkle) stay inside the 
     }
     assert.ok(seenSparkle > 0, `rendered ${clip} sparkle`)
   }
-  for (const id of PICKER_SHAPES.filter(id => id !== 'momo-cat')) {
+  for (const id of MODELED) {
     const rig = rigFor(id, SHAPES[id])
     const actor = new Avatar({ seed: 7, size: 60, live: true, state: 'idle' })
     actor.play('nodHappy')
@@ -794,7 +796,7 @@ test('all reachable sidebar body motions stay inside tile and row highlights acr
     }
   }
   const verticalHopClips = new Set(['hop', 'hopHappy', 'attention', 'call'])
-  const pickerRigs = PICKER_SHAPES.filter(id => id !== 'momo-cat').map(id => ({ id, rig: rigFor(id, SHAPES[id]), scratch: {} }))
+  const pickerRigs = MODELED.map(id => ({ id, rig: rigFor(id, SHAPES[id]), scratch: {} }))
   for (const clip of stateClips) {
     const baseState = (clip === 'attention' || clip === 'call') ? 'alert' : 'idle'
     const actor = new Avatar({ seed: 7, size: 60, live: true, tier: 'lively', state: baseState })

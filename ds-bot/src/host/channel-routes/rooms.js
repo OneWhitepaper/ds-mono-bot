@@ -231,6 +231,12 @@ export function agentRoutes(rt, ch) {
         return true
       },
     },
+    'agent-delete': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return await rt.deleteAgentSession(body.agentId, body.sessionId)
+      },
+    },
     'agent-rename': {
       handler: async ({ body }) => {
         await rt.load()

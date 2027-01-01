@@ -9,6 +9,7 @@ import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionController from '@deepseek-ai/dsh-api-session-controller'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
+import SessionProjectionCache from '@deepseek-ai/dsh-session-projection-cache'
 import SqliteSessionQueryEngine from '@deepseek-ai/dsh-session-query-sqlite'
 import SessionTitleService from '@deepseek-ai/dsh-session-title'
 import Storage from '@deepseek-ai/dsh-storage'
@@ -51,7 +52,7 @@ const textOf = message => (message?.content ?? []).map(block => block.text ?? ''
 // (LlmAdapter.stream receives a hashed sessionId, so seenPrompts keys are not raw SessionIds).
 const completedTurnsByRoot = new WeakMap()
 
-// Boots a real DSH 0.2.2-rc.5 host stack (JSONL persistence on disk, SQLite
+// Boots a real DSH host stack (JSONL persistence on disk, SQLite
 // SessionQuery, WorkspaceRegistry, SessionTitle, AgentRegistry, AgentLoop,
 // TypertRegistry, and the REAL SessionController Cordis Service).
 async function createRealDshHost(t, {
@@ -62,6 +63,7 @@ async function createRealDshHost(t, {
   existingHome,
   existingRootDir,
   extraProviders = [],
+  projectionCache = false,
   workingDirectory = false,
   beforeMount,
   afterRuntime,
@@ -80,6 +82,7 @@ async function createRealDshHost(t, {
   await root.plugin(StorageJson, { root: join(dshDir, 'storage') })
   await root.plugin(StorageDomain, { backend: 'json' })
   await root.plugin(SessionPersistence, { root: join(dshDir, 'sessions') })
+  if (projectionCache) await root.plugin(SessionProjectionCache, { writeEveryEvents: 200, writeIntervalMs: 5000 })
   await root.plugin(SqliteSessionQueryEngine, { path: ':memory:', openAt: 'never' })
   await root.plugin(SessionTitleService, { fallbackMaxWords: 8, fallbackMaxBytes: 120, maxTitleBytes: 120 })
   await root.plugin(WorkspaceRegistry)
@@ -469,7 +472,7 @@ test('real DSH SessionController: cold reads (boot catchUp, capabilities, chatPa
   assert.equal(restarted.root.sessions.list().length, 0, 'cold restart published 0 live Sessions')
 })
 
-test('real DSH SessionController: workspace/session-archived yields outside registry lock and disposes archived handle without re-emitting api-session/added', async (t) => {
+test('real DSH SessionController: workspace/session-archived yields outside registry lock and releases the persisted session cold', async (t) => {
   const { root, rt, seenPrompts } = await createRealDshHost(t, {
     idleUnloadMs: 10 * 60_000,
     sessionIdleSweepMs: 60_000,
@@ -487,7 +490,9 @@ test('real DSH SessionController: workspace/session-archived yields outside regi
     if (sessionId === sid) agentStillLiveDuringArchiveCallback = root.agents.get(sid) !== undefined
   })
   root.on('api-session/removed', (id) => { if (id === sid) events.push({ type: 'removed', id }) })
-  root.on('api-session/added', (summary) => { if (summary?.sessionId === sid) events.push({ type: 'added', summary }) })
+  root.on('api-session/added', (summary) => {
+    if (summary?.sessionId === sid && root.sessions.get(sid) === undefined) events.push({ type: 'added', summary })
+  })
 
   await root.workspaceRegistry.archiveSession(sid, { stopActivity: true })
   assert.equal(agentStillLiveDuringArchiveCallback, true, 'archived disposal yields asynchronously outside workspace/session-archived callback')
@@ -497,9 +502,9 @@ test('real DSH SessionController: workspace/session-archived yields outside regi
     'archived session immediately unloaded from V8 memory',
   )
   assert.equal(rt.sessionPoolStats().owned, 0)
-  const removedIdx = events.findIndex(e => e.type === 'removed')
-  assert.ok(removedIdx >= 0, 'archived unload emitted api-session/removed')
-  assert.deepEqual(events.slice(removedIdx), [{ type: 'removed', id: sid }], 'archived unload does NOT re-emit api-session/added after api-session/removed')
+  await settle(() => events.length > 0, SETTLE_MS, 'Harness published a release event')
+  assert.deepEqual(events.map(event => event.type), ['added'])
+  assert.equal(events[0].summary.agentAvailable, false)
 })
 
 test('real DSH SessionController: active holds (running turn, lease, DSH job/subagent, UI follow) block eviction including forceIds unless allowFollowed, while dormant schedule allows it', async (t) => {
@@ -751,6 +756,7 @@ test('real DSH SessionController: idle unload restores cold SessionSummary via a
   const { root, rt, seenPrompts, getFileUploadResolver } = await createRealDshHost(t, {
     idleUnloadMs: 60_000,
     sessionIdleSweepMs: 60_000,
+    projectionCache: true,
   })
   await rt.load()
 
@@ -765,25 +771,23 @@ test('real DSH SessionController: idle unload restores cold SessionSummary via a
     'turn completed',
   )
 
-  // Record api-session/removed & api-session/added emitted during non-archived idle unload.
   const events = []
   root.on('api-session/removed', (id) => { if (id === sid) events.push({ type: 'removed', id }) })
-  root.on('api-session/added', (summary) => { if (summary?.sessionId === sid) events.push({ type: 'added', summary }) })
+  root.on('api-session/added', (summary) => {
+    if (summary?.sessionId === sid && root.sessions.get(sid) === undefined) events.push({ type: 'added', summary })
+  })
 
   const evicted = await rt.evictIdleSessions({ idleUnloadMs: 0 })
   assert.deepEqual(evicted.evicted, [sid])
   assert.equal(root.agents.get(sid), undefined)
-  const removedIdx = events.findIndex(e => e.type === 'removed')
-  assert.ok(removedIdx >= 0, 'idle unload emitted api-session/removed')
-  const tail = events.slice(removedIdx)
-  assert.equal(tail.length, 2, `expected removed then added cold summary, got ${JSON.stringify(tail)}`)
-  assert.equal(tail[0].type, 'removed')
-  assert.equal(tail[1].type, 'added')
-  assert.equal(tail[1].summary.sessionId, sid)
-  assert.equal(tail[1].summary.agentAvailable, false)
-  assert.equal(tail[1].summary.running, false)
-  assert.equal(tail[1].summary.blank, false)
-  assert.equal(tail[1].summary.projections?.kind, 'sequenced')
+  await settle(() => events.length > 0, SETTLE_MS, 'Harness published the cold session summary')
+  assert.deepEqual(events.map(event => event.type), ['added'])
+  const summary = events[0].summary
+  assert.equal(summary.sessionId, sid)
+  assert.equal(summary.agentAvailable, false)
+  assert.equal(summary.running, false)
+  assert.equal(summary.blank, false)
+  assert.equal(summary.projections?.kind, 'cached')
 
   // 1. Internal `fileUploads` agent resolver (bound to `controller.agents.resolveAgent`) wakes via SessionPool.
   const uploadResolver = getFileUploadResolver()
@@ -969,7 +973,7 @@ test('real DSH SessionController: flush failure aborts unload safely, isChecking
   assert.equal(idleFlagDuringArchiveDispose, false, 'isIdleUnloading is false during agent/disposed for permanent archive')
 })
 
-test('real DSH SessionController: concurrent rt.save() / syncScopedTools during idle unload or after Agent disposal never throws INACTIVE_EFFECT', async (t) => {
+test('real DSH SessionController: concurrent rt.save() / syncScopedTools tolerates idle unload and Agent disposal', async (t) => {
   const { root, rt, seenPrompts } = await createRealDshHost(t, {
     idleUnloadMs: 60_000,
     sessionIdleSweepMs: 60_000,
@@ -1012,8 +1016,7 @@ test('real DSH SessionController: concurrent rt.save() / syncScopedTools during 
   assert.deepEqual(evicted.evicted, [sid])
   assert.equal(root.agents.get(sid), undefined, 'agent disposed')
 
-  // Even calling hideBotUnusedTools / shadowShells / rt.save directly against the
-  // now-inactive Agent reference must never throw Cordis INACTIVE_EFFECT.
+  // Cleanup can reach a stale Agent reference after its Cordis scope stops.
   assert.doesNotThrow(() => rt.hideBotUnusedTools?.(live))
   assert.deepEqual(rt.shadowShells?.(live), [])
   await rt.save()

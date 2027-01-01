@@ -136,6 +136,8 @@ export interface HostRuntime {
   approveFolder: any
   /** @owner src/host/agents.js */
   archiveAgentSession: any
+  canDeleteAgentSessions: () => boolean
+  deleteAgentSession: any
   /** @owner src/host/memory.js */
   archiveBotMemory: any
   /** @owner src/host/memory.js */
@@ -1976,6 +1978,8 @@ export interface HostRuntime {
   saveProviderModels: any
   /** @owner src/host/roster.js */
   saveSection: any
+  /** @owner src/host/groups.js */
+  sayWorkerStarted: any
   /** @owner src/host/handoffs.js */
   scanDuplicateAdmission: any
   /** @owner src/host/groups.js */

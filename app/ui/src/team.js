@@ -62,6 +62,7 @@ const RECONNECT_NOTICE_MS = 2_000
 export const CLASSIC_BROWSER_OWNER = 'classic'
 
 const setChanged = (source, value) => { if (!deepEqual(source.getSnapshot(), value)) source.set(value) }
+const visibleAgentSessionIds = agent => [...(agent?.sessions ?? []), ...(agent?.sideSessions ?? []).map(item => item.id)]
 
 export function createTeam({ onPluginsChange } = {}) {
   const store = createTeamStore({
@@ -102,6 +103,7 @@ export function createTeam({ onPluginsChange } = {}) {
   const agentSideSessions = new Map()
   const agentSideInFlight = new Map()
   let sideListSeq = 0
+  let sideListEpoch = 0
   let classicSeq = 0
   let titleVersion = 0
   const titleVersions = new Map()
@@ -364,8 +366,14 @@ export function createTeam({ onPluginsChange } = {}) {
     onChatsRemoved: (gone) => {
       pruneRemovedChatDrafts(gone, questionDrafts)
     },
-    onHydrated: (indexed) => {
+    onHydrated: (indexed, previous) => {
       onHydrated(indexed)
+      for (const agent of previous.agents ?? []) {
+        const current = indexed.agentsById?.[agent.id]
+        if (current === agent) continue
+        const remaining = new Set(visibleAgentSessionIds(current))
+        forgetAgentSessions(agent.id, visibleAgentSessionIds(agent).filter(id => !remaining.has(id)))
+      }
       // Follow a Bot or group chat onto its new segment when context rolls over or moves to background.
       // On first load in Bot mode, land on the chosen chat in the same tick as `roster.set` so the
       // team window paints the chat immediately instead of sitting 400 ms on a blank main area.
@@ -393,6 +401,39 @@ export function createTeam({ onPluginsChange } = {}) {
     return result
   }
   const after = promise => promise.then(async (value) => { await pull().catch(() => {}); return value })
+
+  function forgetAgentSessions(agentId, ids) {
+    if (ids.length === 0) return
+    sideListEpoch += 1
+    const gone = new Set(ids)
+    for (const id of gone) {
+      pendingAgentSessions.delete(id)
+      if (agentSideSessions.delete(id)) {
+        const tabId = `agent-side:${id}`
+        if (ui.getSnapshot().rightPanel?.tabs?.includes(tabId)) actions.closeWorkspaceTab(tabId)
+      }
+    }
+    ui.set(state => {
+      const catalog = state.agentSideCatalog
+      if (!catalog) return state
+      if (gone.has(catalog.rootSessionId)) return { ...state, agentSideCatalog: null }
+      const remaining = catalog.sessions.filter(item => !gone.has(item.id))
+      return remaining.length === catalog.sessions.length ? state
+        : { ...state, agentSideCatalog: { ...catalog, sessions: remaining } }
+    })
+    const keys = [...gone, ...[...gone].map(agentDraftKey)]
+    pruneRemovedChatDrafts(keys, questionDrafts)
+    pruneFailedSends(keys)
+    if (gone.has(lastAgentSession)) lastAgentSession = null
+    if (gone.has(shown.getSnapshot())) {
+      const snap = roster.getSnapshot()
+      const next = latestAgentSession(agentId)
+      if (next !== undefined && !gone.has(next)) actions.openAgentSession(next)
+      else if (surface.getSnapshot().mode === 'agent') clearShown()
+      else if (snap.mainBotId) actions.openSession(snap.mainBotId)
+      else clearShown()
+    }
+  }
 
   // Reactive desktop frame and effective sidebar preference: single source of truth shared by
   // TeamSidebar, Overlays, HeaderPill, ShellOverlayHost, and panelFolded without re-rendering <App>
@@ -748,6 +789,19 @@ export function createTeam({ onPluginsChange } = {}) {
       }
       void refreshClassicSessions()
     },
+    deleteAgentSession: async (agentId, sessionId) => {
+      try {
+        const result = await after(call('agent-delete', { agentId, sessionId }))
+        forgetAgentSessions(agentId, result.deletedSessionIds)
+      } catch (error) {
+        // Harness can delete some descendants before the requested Session
+        // fails. Remove only the rows the refreshed roster confirms are gone.
+        await pull().catch(() => {})
+        throw error
+      } finally {
+        void refreshClassicSessions()
+      }
+    },
     renameAgentSession: async (agentId, sessionId, title) => {
       await after(call('agent-rename', { agentId, sessionId, title }))
       const clean = String(title ?? '').trim()
@@ -1092,6 +1146,7 @@ export function createTeam({ onPluginsChange } = {}) {
   const actions = {
     ...baseActions,
     openSession,
+    deleteAgentSession: agent.deleteAgentSession,
     folders: async () => {
       const result = await baseActions.folders()
       return typeof globalThis.dsBotApp?.pickWorkspaceFolder === 'function' ? { ...result, picker: 'native' } : result
@@ -1197,7 +1252,10 @@ export function createTeam({ onPluginsChange } = {}) {
       const agentId = owner?.agentId ?? roster.getSnapshot().agentOf?.[sessionId]
       if (!agentId) return []
       const requestSeq = ++sideListSeq
+      const epoch = sideListEpoch
       const result = await call('session-side-list', { sessionId })
+      if (epoch !== sideListEpoch) return ui.getSnapshot().agentSideCatalog?.rootSessionId === sessionId
+        ? ui.getSnapshot().agentSideCatalog.sessions : []
       const rootSessionId = result?.rootSessionId ?? owner?.rootSessionId ?? sessionId
       const rows = (Array.isArray(result?.sessions) ? result.sessions : [])
         .filter(row => typeof row?.id === 'string' && row.id && row.id !== rootSessionId)

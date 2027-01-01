@@ -79,6 +79,7 @@ const { outputFiles } = await build({
         contents: `
           export const EMPTY_AUTO_FILL_PAGE_SIZE = 200
           export const sessionPromptIds = () => []
+          export const userMessageSummary = () => ({ images: 0, files: 0 })
           export const sessionAttachmentCounts = () => ({})
           export const reasoningStartFrom = () => null
           export function useSessionFollow() { return { log: { events: [], items: [], writing: null }, live: false, loading: false, earlier: false, loadEarlier() {} } }`,

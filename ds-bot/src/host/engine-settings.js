@@ -1827,11 +1827,14 @@ export function install(rt) {
         const byId = restorableIds.length > 0 ? await passiveSessionMap(signal) : new Map()
         const sessions = restorableIds.map((id) => {
           const meta = byId.get(id)
+          const agent = rt.canDeleteAgentSessions?.() ? rt.agentScheduleOwnerOf?.(id) : undefined
+          const deleteAgentId = agent?.sessions?.includes(id) || agent?.retiredSessions?.includes(id) ? agent.id : undefined
           return {
             id,
             title: meta?.title || '',
             updatedAt: meta?.updatedAt ?? 0,
             kind: 'classic',
+            ...(deleteAgentId ? { deleteAgentId } : {}),
             ...(meta?.cwd ? { cwd: meta.cwd } : {}),
           }
         })

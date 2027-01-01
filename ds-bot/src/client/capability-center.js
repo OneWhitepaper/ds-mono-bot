@@ -86,7 +86,7 @@ function rowMeta(item, sessionId) {
 }
 
 export function CapabilityCenter({ roster, actions, sessionId = null, currentSessionId = null,
-  presentation, selectedKind, onKindChange, onManagePlugin, surfaceMode }) {
+  presentation, selectedKind, onKindChange, onManagePlugin, surfaceMode, onDismissTour = null, onLocalSubview = null }) {
   const desktop = presentation === 'desktop-center'
   const localText = useLocalText()
   const workflowsOn = workflowsEnabled(roster.prefs)
@@ -143,6 +143,13 @@ export function CapabilityCenter({ roster, actions, sessionId = null, currentSes
   const readOnly = Boolean(roster.readOnly) || groupReadOnly
   const choiceOpen = skillChoice && tab === 'skill' && !readOnly
   const [choiceShown, choiceLeaving] = useLinger(choiceOpen, 160)
+  const inLocalSubview = choiceOpen || installOpen || Boolean(draft || nativeDraft)
+  useEffect(() => {
+    if (!onLocalSubview) return undefined
+    if (inLocalSubview) onDismissTour?.()
+    onLocalSubview('capabilities', inLocalSubview)
+    return () => onLocalSubview('capabilities', false)
+  }, [inLocalSubview, onDismissTour, onLocalSubview])
   const readOnlyRef = useRef(readOnly)
   if (scope.current !== scopeKey || (desktop && pageKind.current !== tab)) {
     scope.current = scopeKey

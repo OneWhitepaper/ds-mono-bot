@@ -248,7 +248,7 @@ try {
 
   assert.ok(approvalCount >= 2)
   assert.equal(warnings.length, 0, warnings.join('\n'))
-  const report = { harness: '@deepseek-ai/dsh 0.4.1-alpha.1', model: 'scripted mock, no API keys', results, approvalCount, modelRequests: modelRequests.length, agentWorks: rt.agentTeam.views().map(view => ({ workRef: view.workRef, status: view.status, receiptDelivery: view.receiptDelivery.status })), warnings }
+  const report = { harness: '@deepseek-ai/dsh 0.4.1-alpha.2', model: 'scripted mock, no API keys', results, approvalCount, modelRequests: modelRequests.length, agentWorks: rt.agentTeam.views().map(view => ({ workRef: view.workRef, status: view.status, receiptDelivery: view.receiptDelivery.status })), warnings }
   if (process.argv[2]) await writeFile(process.argv[2], JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report, null, 2))
 } catch (cause) {

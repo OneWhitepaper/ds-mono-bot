@@ -678,14 +678,14 @@ test('Chat re-attaches ResizeObserver to the remounted Composer DOM node after c
       const firstComposerRoot = container.querySelector('.dsb-composer-root')
       assert.ok(chatEl && firstComposerRoot)
       assert.equal(chatEl.style.getPropertyValue('--bt-composer-h'), '84px')
-      assert.equal(observers.length, 1)
-      assert.ok(observers[0].targets.has(firstComposerRoot))
+      const firstRootObserver = observers.find(observer => observer.targets.has(firstComposerRoot))
+      assert.ok(firstRootObserver)
 
       // 2. Composer crashes inside its ErrorBoundary -> old observer disconnects cleanly.
       crashComposer = true
       await React.act(async () => { root.render(makeChat(2)) })
       assert.equal(container.querySelector('.dsb-composer-root'), null)
-      assert.ok(observers[0].disconnected, 'observer on unmounted composer node must disconnect on crash')
+      assert.ok(firstRootObserver.disconnected, 'observer on unmounted composer node must disconnect on crash')
       const retryBtn = [...container.querySelectorAll('.dsb-card-error')]
         .find(el => el.getAttribute('data-boundary') === 'composer')
         ?.querySelector('button')
@@ -699,13 +699,14 @@ test('Chat re-attaches ResizeObserver to the remounted Composer DOM node after c
       assert.ok(remountedComposerRoot, 'Composer root remounts after Retry')
       assert.notEqual(remountedComposerRoot, firstComposerRoot, 'Retry mounts a fresh Composer DOM node')
       assert.equal(chatEl.style.getPropertyValue('--bt-composer-h'), '96px', 'initial measurement on remounted node updates offset')
-      assert.equal(observers.length, 2, 'fresh ResizeObserver is created for remounted Composer node')
-      assert.equal(observers[1].disconnected, false)
-      assert.ok(observers[1].targets.has(remountedComposerRoot), 'new ResizeObserver observes the remounted Composer node')
+      const remountedRootObserver = observers.find(observer => observer.targets.has(remountedComposerRoot))
+      assert.ok(remountedRootObserver, 'new ResizeObserver observes the remounted Composer node')
+      assert.notEqual(remountedRootObserver, firstRootObserver)
+      assert.equal(remountedRootObserver.disconnected, false)
 
       // 4. Subsequent resize on the remounted Composer node updates `--bt-composer-h`.
       activeHeight = 148
-      observers[1].trigger()
+      remountedRootObserver.trigger()
       assert.equal(chatEl.style.getPropertyValue('--bt-composer-h'), '148px', 'height change on remounted Composer updates scroll-to-bottom offset')
     } finally {
       document.createElement = origCreateElement

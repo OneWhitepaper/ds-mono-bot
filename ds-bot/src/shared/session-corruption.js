@@ -5,8 +5,8 @@ export const CORRUPT_SESSION_MESSAGE = 'The saved conversation log could not be 
 // Kept dependency-free so both Node host/CLI modules and browser bundles can import it.
 
 export const OFFLINE_REPAIR_DOCS_URL = 'https://github.com/Fei-Craft/DS-Bot/blob/main/docs/known-issues.md#a-bot-session-will-not-open-toolresult-is-outside-an-open-turn-or-out-of-step-orphan-toolresult'
-export const OFFLINE_REPAIR_DSH_VERSION = '0.4.1-alpha.1'
-export const OFFLINE_REPAIR_CORDIS_VERSION = '4.3.1-alpha.1'
+export const OFFLINE_REPAIR_DSH_VERSION = '0.4.1-alpha.2'
+export const OFFLINE_REPAIR_CORDIS_VERSION = '4.3.1-alpha.3'
 export const REMOTE_CORRUPT_SESSION_MESSAGE = 'This session log is corrupt and quarantined read-only on your computer. Open MoMo bot on your computer to view offline recovery instructions.'
 
 const CATALOG_PACKAGE = '@deepseek-ai/dsh-session-format-catalog'

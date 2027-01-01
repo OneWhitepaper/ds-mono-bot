@@ -8,7 +8,7 @@
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fileSizeText, MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
-import { t } from '../../../ds-bot/src/client/i18n.js'
+import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, CopyIcon, DotsIcon, DownloadIcon, FileIcon, FolderIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-bot/src/client/motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
@@ -1731,18 +1731,22 @@ export function FilePreview({
   sideApps = [],
   customPreview = null,
   onOpenSideApp = null,
+  onEditFile = null,
 }) {
   const [mode, setMode] = useState('preview')
   const [wordWrap, setWordWrap] = useState(readSavedWrap)
   const [copied, setCopied] = useState(false)
   const [interactiveDocument, setInteractiveDocument] = useState(null)
   const [htmlWidth, setHtmlWidth] = useState(null)
+  const [editor, setEditor] = useState(null)
+  const editorKey = JSON.stringify([sessionId, botId, requestedPath])
+  const editing = editor?.key === editorKey ? editor : null
   const documentKey = JSON.stringify([sessionId, botId, file?.root, file?.path, file?.name])
   const interactiveHtml = interactiveDocument === documentKey
   const comparable = file?.kind === 'markdown' || file?.kind === 'html'
   const completeText = comparable && !file.truncated && !file.hasMore ? file.text : null
   const { baseline, markReviewed } = usePreviewBaseline(documentKey, completeText)
-  const isReader = file?.kind === 'markdown' && mode === 'preview'
+  const isReader = !editing && file?.kind === 'markdown' && mode === 'preview'
   const reader = useReaderPreview({
     source: isReader ? file.text : null,
     documentKey,
@@ -1761,7 +1765,7 @@ export function FilePreview({
   const previewRoot = file?.root
   const previewPath = file?.path
   const sourceEntry = canvasEntry ?? previewPath
-  const renderingHtml = visible && mode === 'preview' && file?.kind === 'html'
+  const renderingHtml = !editing && visible && mode === 'preview' && file?.kind === 'html'
   const canvasInput = useMemo(() => (renderingHtml && loadCanvasAssets && previewRoot && completeText !== null && typeof DOMParser === 'function'
     ? { source: completeText, interactive: interactiveHtml } : null),
       [renderingHtml, loadCanvasAssets, sessionId, botId, previewRoot, previewPath, sourceEntry, canvasFragment, completeText, interactiveHtml])
@@ -1867,6 +1871,64 @@ export function FilePreview({
   const triggerPrimaryOpen = () => {
     if (defaultApp && typeof onOpenInApp === 'function') onOpenInApp(defaultApp.id)
     else onOpenInDefaultApp?.()
+  }
+
+  const startEditor = async () => {
+    const request = onEditFile
+    const initial = { key: editorKey, request, path: file.path || file.name, busy: true }
+    setEditor(initial)
+    try {
+      const result = await request()
+      const text = result.text.replace(/\r\n?/g, '\n')
+      setEditor(current => current === initial
+        ? { ...initial, base: text, text, version: result.version, busy: false }
+        : current)
+    } catch (failure) {
+      setEditor(current => current === initial
+        ? { ...initial, busy: false, error: hostText(failure?.message ?? String(failure)) }
+        : current)
+    }
+  }
+
+  if (editing) {
+    const canSave = Boolean(onEditFile && !editing.busy && editing.version && editing.text !== editing.base)
+    const save = async () => {
+      if (!canSave) return
+      const pending = { ...editing, busy: true, error: '' }
+      setEditor(pending)
+      try {
+        await editing.request({ text: editing.text, baseVersion: editing.version })
+        setEditor(current => current === pending ? null : current)
+      } catch (failure) {
+        setEditor(current => current === pending
+          ? { ...editing, error: hostText(failure?.message ?? String(failure)) }
+          : current)
+      }
+    }
+    return h('div', { className: 'dsb-pv' },
+      h('div', { className: 'dsb-pv-bar' },
+        h('span', { className: 'dsb-pv-path', title: editing.path },
+          h(MiddleEllipsis, { text: editing.path, kind: 'path', title: null })),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: editing.busy, onClick: () => setEditor(null) }, t('Cancel')),
+        h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !canSave, onClick: save }, t('Save'))),
+      editing.error ? h('div', { className: 'dsb-rp-error', role: 'alert' }, editing.error) : null,
+      editing.version ? h('textarea', {
+        className: 'dsb-pv-editor',
+        'aria-label': t('File contents'),
+        value: editing.text,
+        readOnly: editing.busy,
+        spellCheck: false,
+        autoFocus: visible,
+        wrap: wordWrap ? 'soft' : 'off',
+        onChange: event => setEditor({ ...editing, text: event.currentTarget.value }),
+        onKeyDown: event => {
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+            event.preventDefault()
+            event.stopPropagation()
+            void save()
+          }
+        },
+      }) : editing.busy ? h('div', { className: 'dsb-rp-empty' }, t('Loading…')) : null)
   }
 
   if (loading && !file) {
@@ -2018,6 +2080,9 @@ export function FilePreview({
         badge ? h('span', { className: 'dsb-pv-badge' }, badge) : null,
         encodingBadge ? h('span', { className: 'dsb-pv-badge' }, encodingBadge) : null,
         Number.isFinite(file.size) ? h('span', null, fileSizeText(file.size)) : null),
+      onEditFile && file.editable === true ? h('button', {
+        type: 'button', className: 'bt-soft bt-soft-sm', disabled: loading === true, onClick: startEditor,
+      }, t('Edit file')) : null,
       canToggleSource ? h('div', { className: 'dsb-pv-seg', role: 'group' },
         h('button', {
           type: 'button',

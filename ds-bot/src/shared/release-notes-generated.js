@@ -459,7 +459,48 @@ export const RELEASE_NOTES = [
           "电脑操控新增「完全权限」选项，支持关闭语音听写，外部 API 支持收发图片与文件",
           "界面响应更快更省内存，修复恢复对话报错、macOS 弹窗报错与聊天图片无法复制等问题"
         ],
-        "intro": "更稳更快，新增托盘状态、排版升级与多项体验改进。"
+        "intro": "更稳更快，新增托盘状态、排版升级与多项体验改进。",
+        "cards": [
+          {
+            "id": "settings-guide",
+            "title": "设置引导与外观",
+            "preview": "settings-layout",
+            "summary": "通过分步引导找到常用设置，也可以直接试换主题。",
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
+            "action": {
+              "type": "navigate",
+              "page": "appearance",
+              "label": "打开外观设置"
+            }
+          },
+          {
+            "id": "extensions-hub",
+            "title": "插件与连接器",
+            "preview": "extensions-hub",
+            "summary": "在扩展中心查看插件、连接器以及它们的访问权限。",
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
+            "action": {
+              "type": "navigate",
+              "page": "plugins",
+              "label": "打开扩展中心"
+            }
+          },
+          {
+            "id": "workspace-editor",
+            "title": "编辑工作区文件",
+            "preview": "workspace-editor",
+            "summary": "在「文件」侧栏编辑并保存 UTF-8 文本。",
+            "platforms": [
+              "desktop"
+            ]
+          }
+        ]
       },
       "en": {
         "items": [
@@ -470,7 +511,48 @@ export const RELEASE_NOTES = [
           "Added Full access to Computer use permissions, a dictation toggle, and API image and file attachments",
           "Faster UI and lower memory use, plus fixes for chat resume failures, macOS error popups, and copying chat images"
         ],
-        "intro": "Faster and steadier, with tray Bot status, richer Markdown, and cleaner controls."
+        "intro": "Faster and steadier, with tray Bot status, richer Markdown, and cleaner controls.",
+        "cards": [
+          {
+            "id": "settings-guide",
+            "title": "Settings guide and appearance",
+            "preview": "settings-layout",
+            "summary": "Find common settings with a step-by-step guide and try a theme right here.",
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
+            "action": {
+              "type": "navigate",
+              "page": "appearance",
+              "label": "Open Appearance"
+            }
+          },
+          {
+            "id": "extensions-hub",
+            "title": "Plugins and connectors",
+            "preview": "extensions-hub",
+            "summary": "Find plugins, connectors, and their access controls in Extensions.",
+            "platforms": [
+              "desktop",
+              "plugin"
+            ],
+            "action": {
+              "type": "navigate",
+              "page": "plugins",
+              "label": "Open Extensions"
+            }
+          },
+          {
+            "id": "workspace-editor",
+            "title": "Edit workspace files",
+            "preview": "workspace-editor",
+            "summary": "Edit and save UTF-8 text files directly from the desktop Files sidebar.",
+            "platforms": [
+              "desktop"
+            ]
+          }
+        ]
       }
     }
   },

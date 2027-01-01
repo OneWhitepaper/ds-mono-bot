@@ -344,6 +344,23 @@ test('built-in views render Shell, Read, Diff, Search, Web, Todo, Present, and R
     assert.equal(links[0].props.href, 'https://deepseek.com/docs')
     assert.match(textOf(tree), /DeepSeek builds open models/)
 
+    const imageView = renderTree(ToolCallCard, {
+      registry,
+      block: makeBlock('web_search', { type: 'image', queries: ['moon'] }, {
+        meta: { truncated: false, sources: [
+          { url: 'https://example.com/moon', image: { url: 'https://example.com/moon.png', thumbnailUrl: 'https://example.com/thumb.png', alt: 'Moon' } },
+          { url: 'https://example.org/no-preview', image: { url: 'file:///example.png' } },
+        ] },
+      }),
+    })
+    all(imageView.render(), n => n.type === 'button' && n.props?.className === 'dsb-tool-head')[0].props.onClick()
+    const imageTree = imageView.render()
+    assert.match(textOf(imageTree), /Image search/)
+    const thumbnails = all(imageTree, n => n.type === 'img')
+    assert.equal(thumbnails.length, 1)
+    assert.equal(thumbnails[0].props.src, 'https://example.com/thumb.png')
+    assert.equal(thumbnails[0].props.referrerPolicy, 'no-referrer')
+
     // 6. todo_write defaults expanded with progress pill.
     const todoView = renderTree(ToolCallCard, {
       registry,
@@ -399,6 +416,48 @@ test('plugin tool.call.toolview registration at default priority 0 overrides bui
     disposeBad()
   } finally {
     disposeBuiltins()
+  }
+})
+
+test('a collapsed program shows stored and web images from nested calls in call order', () => {
+  const registry = createSlotRegistry()
+  const dispose = registerBuiltinToolViews(registry)
+  const attachment = { attachmentId: 'image-1', name: 'fixture.png', mediaType: 'image/png', bytes: 100, width: 32, height: 16 }
+  const read = makeBlock('read_image', { file_path: './fixture.png' }, {
+    parentCallId: 'program', content: [{ type: 'image', attachment }],
+  })
+  const source = id => ({
+    url: `https://example.test/articles/${id}`,
+    image: { url: `https://example.test/thumbnails/${id}.jpg`, alt: id },
+  })
+  const search = makeBlock('web_search', { type: 'image', queries: ['sample'] }, {
+    meta: { sources: [source('one'), source('one'), source('two'), source('three')], truncated: false },
+  })
+  const duplicate = { ...read, callId: 'duplicate' }
+  const subCalls = [read, makeBlock('run_code', { code: 'return null' }, { subCalls: [search, duplicate] })]
+  const block = makeBlock('run_code', { code: 'return null' }, { callId: 'program', subCalls })
+  const strip = tree => all(tree, n => n.props?.className === 'dsb-program-images')[0]
+  try {
+    const view = renderTree(ToolCallCard, { registry, block, sessionId: 'owned' })
+    let tree = view.render()
+    const preview = strip(tree)
+    assert.ok(preview)
+    assert.equal(all(preview, n => n.props?.className === 'dsb-timg-placeholder is-compact').length, 1)
+    const images = all(preview, n => n.type === 'img')
+    assert.deepEqual(images.map(n => n.props.alt), ['one', 'two'])
+    assert.equal(images[0].props.referrerPolicy, 'no-referrer')
+    assert.equal(all(preview, n => n.type === 'a')[0].props.href, 'https://example.test/articles/one')
+    assert.match(textOf(preview), /\+1/)
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-tool-head')[0].props.onClick()
+    tree = view.render()
+    assert.equal(all(tree, n => n.props?.className === 'dsb-program-images').length, 1, 'the outer strip closes while the nested program remains collapsed')
+
+    for (const failed of [{ isError: true }, { meta: { stopped: true } }, { error: { code: 'interrupted' } }]) {
+      const failedTree = renderTree(ToolCallCard, { registry, block: { ...block, ...failed } }).render()
+      assert.equal(all(failedTree, n => n.props?.className === 'dsb-program-images').length, 1, 'a failed outer program has no strip')
+    }
+  } finally {
+    dispose()
   }
 })
 

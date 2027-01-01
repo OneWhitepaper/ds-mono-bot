@@ -5,6 +5,10 @@ export { toTraditional }
 export const COPY = localeCopy('zh-TW')
 
 const DICT_OVERRIDES = {
+  'Expand draft': '展開草稿',
+  'Collapse draft': '收起草稿',
+  'Image search': '圖片搜尋',
+  'DeepSeek Search API also supports image search.': 'DeepSeek Search API 也支援圖片搜尋。',
   "Additional watch destination": "額外的監控傳送目標",
   "Add watch destination": "新增監控傳送目標",
   "Watch event history": "監控事件記錄",

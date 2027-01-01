@@ -14,6 +14,7 @@ import { MOMO_AGENT_NAME } from '../../../ds-bot/src/shared/brand.js'
 import { summaryText } from './agent-summary-copy.js'
 import { backgroundJobTitle, isActiveBackgroundJob, useClassicBackgroundJobs } from './background-job-list.js'
 import { BackgroundJobPanel, JOB_STATUS_LABELS, JobStopButton, jobStatusTone } from './background-job-panel.js'
+import { DeleteAgentSessionDialog } from './delete-agent-session-dialog.js'
 
 
 const CLASSIC_BROWSER_OWNER = 'classic'
@@ -30,7 +31,7 @@ function folderBaseName(cwd) {
   return parts[parts.length - 1] || trimmed
 }
 
-function ClassicSessionRow({ session, agent, actions, renaming, menuOpen, showChatSelection }) {
+function ClassicSessionRow({ session, agent, actions, renaming, menuOpen, showChatSelection, onDelete }) {
   const inputRef = useRef(null)
   const settledRef = useRef(false)
   useLayoutEffect(() => {
@@ -89,7 +90,8 @@ function ClassicSessionRow({ session, agent, actions, renaming, menuOpen, showCh
     const rect = anchored ? trigger?.getBoundingClientRect?.() : null
     actions.openMenu({ kind: 'agent-session', id: session.id, agentId: agent.id,
       x: rect ? rect.left : event.clientX, y: rect ? rect.bottom + 4 : event.clientY,
-      origin: 'sidebar', trigger, focusFirst })
+      origin: 'sidebar', trigger, focusFirst,
+      onConfirmDelete: onDelete ? () => onDelete({ agentId: agent.id, sessionId: session.id, title: sessionLabel(session) }) : undefined })
   }
   return h('div', {
     className: 'dsb-classic-row',
@@ -137,6 +139,8 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
   const roster = useRoster(value => value)
   const agent = (roster.agents ?? [])[0] ?? null
   const readOnly = Boolean(roster.readOnly)
+  const [deleting, setDeleting] = useState(null)
+  const canDelete = !readOnly && roster.agentSessionDeleteAvailable === true && typeof actions.deleteAgentSession === 'function'
   const renaming = useUi(value => value.renameAgent)
   const menuSession = useUi(value => value.menu?.origin === 'sidebar' ? value.menu.id : null)
 
@@ -260,7 +264,11 @@ export function ClassicSidebar({ useRoster, useSessions, useSessionStatus, useUi
               },
             }, h(PlusIcon)) : null),
           !folded[group.id] && group.sessions.length ? h('div', { role: 'list', 'aria-label': group.name },
-            group.sessions.map(session => h(ClassicSessionRow, { key: session.id, session, agent, actions, renaming: allowInlineRename && renaming === session.id, menuOpen: menuSession === session.id, showChatSelection }))) : null))))
+            group.sessions.map(session => h(ClassicSessionRow, { key: session.id, session, agent, actions, renaming: allowInlineRename && renaming === session.id, menuOpen: menuSession === session.id, showChatSelection, onDelete: canDelete ? setDeleting : undefined }))) : null))),
+    deleting ? h(DeleteAgentSessionDialog, {
+      sessionTitle: deleting.title, readOnly: !canDelete, close: () => setDeleting(null),
+      remove: () => actions.deleteAgentSession(deleting.agentId, deleting.sessionId),
+    }) : null)
 }
 
 const NO_STATUS_MAP = new Map()
@@ -392,6 +400,7 @@ export function ClassicHeader({
   sidebarWide = true,
   controls = null,
 }) {
+  const [deleting, setDeleting] = useState(null)
   const hasRow = useSessions(list => list.byId[sessionId] !== undefined)
   const title = useSessions((list) => {
     const row = list.byId[sessionId]
@@ -517,6 +526,7 @@ export function ClassicHeader({
     actions.openMenu?.({
       kind: 'agent-session', id: sessionId, agentId: agent.id, x, y, trigger: moreRef.current, focusFirst: event.detail === 0,
       historyOnly,
+      onConfirmDelete: typeof actions.deleteAgentSession === 'function' ? () => setDeleting({ agentId: agent.id, sessionId, title: label }) : undefined,
       onOpenEditHistory: canViewHistory ? () => {
         moreRef.current?.focus({ preventScroll: true })
         setEditHistoryOpen(true)
@@ -545,6 +555,10 @@ export function ClassicHeader({
       onClick: openActionsMenu,
     }, h(DotsIcon)) : null),
   toolbar,
+  deleting ? h(DeleteAgentSessionDialog, {
+    sessionTitle: deleting.title, readOnly, close: () => setDeleting(null),
+    remove: () => actions.deleteAgentSession(deleting.agentId, deleting.sessionId),
+  }) : null,
   shownEditHistory ? h(ConversationEditHistory, {
     sessionId, executionId, agentId: agent.id, history: shownEditHistory, leaving: historyLeaving,
     readConversation: actions.readConversation,

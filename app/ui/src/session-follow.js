@@ -123,7 +123,7 @@ export function sessionPromptIds(message) {
   return [message?.source?.rpcId, message?.id, message?.message?.id].filter(id => typeof id === 'string' && id !== '')
 }
 
-function userMessageSummary(data) {
+export function userMessageSummary(data) {
   const { text, attachments } = contentParts(data?.content)
   let images = 0
   let files = 0
@@ -389,6 +389,18 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
       nextState.quietSeq = initialQuietSeq
       setState(current => (sameFollowState(current, nextState) ? current : nextState))
     }
+    // A new part can report a received message while the previous part is visible.
+    let heldUsers = []
+    const notifyUser = (...args) => {
+      if (holdingRolloverRef.current) heldUsers.push(args)
+      else onUserRef.current?.(...args)
+    }
+    const releaseRollover = () => {
+      holdingRolloverRef.current = false
+      const users = heldUsers
+      heldUsers = []
+      for (const args of users) onUserRef.current?.(...args)
+    }
     const syncPendingIds = (entries) => {
       let sig = ''
       if (entries.length > 0) {
@@ -419,7 +431,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         seenUserSeqsRef.current.add(userEv.seq)
         if (userEv.durable === true) seenDurableUserSeqsRef.current.add(userEv.seq)
         const summary = userSummaryOf(userEv, sid)
-        onUserRef.current?.(
+        notifyUser(
           summary.text,
           userEv.time,
           isInitial,
@@ -433,15 +445,24 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
     const notifyPendingInbox = (nextLog, isInitial) => {
       const entries = resolvePendingInboxUsers(nextLog)
       syncPendingIds(entries)
+      const claims = new Set()
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]
         const summary = userMessageSummary(entry.message)
-        const key = entry.message?.id ? `id:${entry.message.id}`
-          : (summary.requestId ? `rpc:${summary.requestId}` : `anon:${entry.origin}:${i}:${entry.time ?? ''}:${summary.text}`)
+        const claimed = entry.status === 'claimed'
+        const stage = claimed && summary.requestId ? 'claimed:' : ''
+        const key = stage + (entry.message?.id ? `id:${entry.message.id}`
+          : (summary.requestId ? `rpc:${summary.requestId}` : `anon:${entry.origin}:${i}:${entry.time ?? ''}:${summary.text}`))
+        if (stage) claims.add(key)
         if (seenInboxKeysRef.current.has(key)) continue
         seenInboxKeysRef.current.add(key)
         const time = isInitial && !summary.requestId && !Number.isFinite(entry.time) ? 0 : entry.time
-        onUserRef.current?.(summary.text, time, isInitial, summary)
+        notifyUser(summary.text, time, isInitial, {
+          ...summary, sessionId, claimed, attachments: contentParts(entry.message?.content).attachments,
+        })
+      }
+      for (const key of seenInboxKeysRef.current) {
+        if (key.startsWith('claimed:') && !claims.has(key)) seenInboxKeysRef.current.delete(key)
       }
     }
 
@@ -666,13 +687,13 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         if (!rolloverPreloadDone && rolloverPreloadPromise) {
           void rolloverPreloadPromise.then(() => {
             if (genRef.current !== myGen || !holdingRolloverRef.current) return
-            holdingRolloverRef.current = false
+            releaseRollover()
             commitLogState()
           })
           if (needReopen) reopenFollow()
           return
         }
-        holdingRolloverRef.current = false
+        releaseRollover()
       }
       commitLogState()
       if (needReopen) reopenFollow()
@@ -749,7 +770,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
           || data?.code === 'bot/stale'
           || data?.code === 'bot/stream-overflow'
           || data?.code === CORRUPT_SESSION_CODE
-        holdingRolloverRef.current = false
+        releaseRollover()
         setState(current => ({
           ...current,
           displaySessionId: sessionId,
@@ -759,7 +780,7 @@ export function useSessionFollow({ sessionId, parent, mode, enabled, feed, readO
         }))
       } else if (event === 'lost') {
         if (pendingFrames.length > 0) flushFrames()
-        holdingRolloverRef.current = false
+        releaseRollover()
         setState(current => (openedRef.current ? current : { ...current, displaySessionId: sessionId, failed: true, loading: false }))
       }
     }

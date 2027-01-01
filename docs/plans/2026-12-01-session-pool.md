@@ -27,9 +27,8 @@ archived and is idle. Flushing succeeds before disposal, and lightweight checks
 prevent disposal during a concurrent MoMo operation. Work that restores an
 archived part stays on the documented DSH unarchive and resume path.
 
-The upstream DS-Bot 0.4.7 idle sweep currently needs to override DSH controller
-internals and fabricate a catalog event to reintroduce an unloaded active chat.
-Harness 0.2.3-alpha.4 has no public dormant-session interface that preserves
-native consumers' follows in this scenario. MoMo leaves active sessions resident
-and uses the cold path for existing persisted sessions after restart. Archive
-cleanup and cold metadata reads work through the public API.
+The idle sweep keeps Sessions resident during active work and while a viewer
+follows them. It releases idle handles after flushing their events to disk.
+Harness publishes the cold catalog summary from storage, including available
+cached projections. MoMo resumes an owned Session from that persisted history
+when an explicit action needs its Agent again.

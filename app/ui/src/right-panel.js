@@ -13,6 +13,7 @@ import { stepMenuFocus, useLinger, useViewport, viewBottom } from '../../../ds-b
 import { ESCAPE_PRIORITY, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { ChangesReview } from './changes-review.js'
+import { DeleteAgentSessionDialog } from './delete-agent-session-dialog.js'
 import { FilePreview, OpenInAppMenu } from './file-preview.js'
 import { buildWorkspacePluginMenuItems } from './right-panel-tabs.js'
 import { SessionTrace } from './session-trace.js'
@@ -1888,6 +1889,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     return ''
   })
   const rosterSnap = useRosterHook(roster => roster)
+  const [deletingSide, setDeletingSide] = useState(null)
+  const canDeleteSide = !readOnly && !rosterSnap.readOnly && rosterSnap.agentSessionDeleteAvailable === true
+    && typeof actions.deleteAgentSession === 'function'
   const isBotChat = isBotOwnChat(rosterSnap, sessionId)
   const [selectedRoot, setSelectedRoot] = useState('')
   const [workspaceRoots, setWorkspaceRoots] = useState([])
@@ -2539,7 +2543,13 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         })))) : null,
     activeSide && visible ? h('div', { className: 'dsb-ws-pane dsb-side-conversation', 'data-agent-side-session': activeSide.id },
       h('div', { className: 'bt-note dsb-side-conversation-note' }, t('Side conversation'), ' · ', t('The source conversation stays unchanged.'),
-        !readOnly && activeSide.rootSessionId ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { void actions.newAgentSideChat?.(activeSide.rootSessionId) } }, t('New side conversation')) : null),
+        !readOnly && activeSide.rootSessionId ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { void actions.newAgentSideChat?.(activeSide.rootSessionId) } }, t('New side conversation')) : null,
+        canDeleteSide && activeSide.agentId ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-danger',
+          onClick: () => setDeletingSide(activeSide) }, t('Delete permanently')) : null),
+      deletingSide?.id === activeSide.id ? h(DeleteAgentSessionDialog, {
+        side: true, sessionTitle: deletingSide.title, readOnly: !canDeleteSide, close: () => setDeletingSide(null),
+        remove: () => actions.deleteAgentSession(deletingSide.agentId, deletingSide.id),
+      }) : null,
       h(Suspense, { fallback: h('div', { role: 'status' }, t('Loading…')) },
         h(AgentSideChat, { key: activeSide.id, sessionId: activeSide.id, team, registry, classic: true, agentIdOverride: activeSide.agentId }))) : null,
     hasFiles
@@ -2569,6 +2579,8 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       const previewRoot = state.data?.root || entry.root || ''
       const isOutsideFile = state.data?.outsideWorkspace === true
       const isFenceError = state.outsideWorkspace === true
+      const canEditFile = !readOnly && !entry.virtual && !entry.canvasEntry && !isOutsideFile && !isFenceError
+        && entrySessionId === sessionId && state.data?.editable === true && previewRoot !== ''
       const matchedSideApp = entryCanSideApp && !entry.virtual && !isFenceError && !isOutsideFile ? fileAppForPath(previewPath) : undefined
       const sideAppSpec = matchedSideApp
         ? { id: matchedSideApp.id, title: matchedSideApp.title ?? matchedSideApp.id, icon: sideAppIconOf(matchedSideApp) }
@@ -2628,6 +2640,14 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         loadingMore: state.loadingMore === true,
         error: state.error,
         updated: state.updated === true,
+        onEditFile: canEditFile ? async draft => {
+          const result = await call('workspace-edit', {
+            sessionId: entrySessionId, path: previewPath, root: previewRoot, expectedRoot: previewRoot,
+            ...(entry.botId ? { botId: entry.botId } : {}), ...draft,
+          })
+          if (draft) void loadPreviewEntry(entry, { silent: true, retry: true })
+          return result
+        } : null,
         onReload: entry.virtual ? null : () => loadPreviewEntry(entry, { silent: true, retry: true }),
         onLoadMore: entry.virtual ? null : () => loadMorePreviewEntry(entry),
         autoRefresh,

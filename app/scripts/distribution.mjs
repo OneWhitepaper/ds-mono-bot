@@ -24,6 +24,13 @@ export function publicConfig(privateKey, origin = defaultOrigin) {
   return { publicKey, origin }
 }
 
+const buildNumber = (env = process.env) => Number(env.GITHUB_RUN_ID || Date.now())
+
+function componentConfig(artifacts, build) {
+  const { version, tree, unpacked } = artifacts.find(entry => entry.id === 'momo-flow')
+  return { bundledFlow: { version, tree, unpacked, build }, goExecutable: artifacts.find(entry => entry.id === 'momo-go')?.goExecutable }
+}
+
 async function bundle(id, root, output) {
   const { create } = await import('tar')
   const { isSayHandRelease } = await import('./prepare-sayhand.mjs')
@@ -113,11 +120,10 @@ export async function preview({
   input = packages, directory = site, origin = 'http://127.0.0.1:43890', installers = [],
   privateKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey,
 } = {}) {
-  const config = publicConfig(privateKey, origin)
-  const metadata = baseEntry(desktop, parseVersion(desktop).pre ? 'alpha' : 'stable', Date.now(), 'Local preview')
+  const metadata = baseEntry(desktop, parseVersion(desktop).pre ? 'alpha' : 'stable', buildNumber(), 'Local preview')
   const { artifacts, desktop: version } = await readJson(join(input, 'components.json'))
   if (version !== desktop) throw new Error('Stale component metadata')
-  config.goExecutable = artifacts.find(entry => entry.id === 'momo-go')?.goExecutable
+  const config = { ...publicConfig(privateKey, origin), ...componentConfig(artifacts, metadata.build) }
   const entries = []
   for (const artifact of artifacts) {
     await copyVerified(join(input, basename(artifact.path)), directory, artifact)
@@ -141,7 +147,8 @@ export async function prepareDistribution(env = process.env) {
   const artifacts = await bundleComponents()
   let config
   if (env.MOMO_DISTRIBUTION_PUBLIC_KEY) {
-    config = { origin: env.MOMO_DISTRIBUTION_ORIGIN || defaultOrigin, publicKey: env.MOMO_DISTRIBUTION_PUBLIC_KEY }
+    config = { origin: env.MOMO_DISTRIBUTION_ORIGIN || defaultOrigin, publicKey: env.MOMO_DISTRIBUTION_PUBLIC_KEY,
+      ...componentConfig(artifacts, buildNumber(env)) }
     trustConfig(config)
   } else {
     if (env.MOMO_DISTRIBUTION_RELEASE === '1') throw new Error('Missing release distribution public key')
@@ -149,7 +156,6 @@ export async function prepareDistribution(env = process.env) {
     config = await preview({ privateKey: localPreviewKey })
     config.preview = true
   }
-  config.goExecutable = artifacts.find(entry => entry.id === 'momo-go')?.goExecutable
   config.nightly = env.MOMO_DISTRIBUTION_CHANNEL === 'nightly'
   await saveJson(join(app, 'ui/dist/distribution.json'), config)
 }
@@ -176,7 +182,7 @@ export async function stagePlatform({
   if (version !== desktop) throw new Error('Stale component metadata')
   const channel = process.env.MOMO_DISTRIBUTION_CHANNEL || (parseVersion(version).pre ? 'alpha' : 'stable')
   const minimum = process.env.MOMO_COMPONENT_MIN_DESKTOP || '0.4.7'
-  const metadata = baseEntry(minimum, channel, Number(process.env.GITHUB_RUN_ID || Date.now()), '')
+  const metadata = baseEntry(minimum, channel, config.bundledFlow?.build ?? buildNumber(), '')
   if (!artifacts.some(entry => entry.id === 'momo-flow') ||
       (process.platform === 'win32' && process.arch === 'x64' && !artifacts.some(entry => entry.id === 'momo-go'))) {
     throw new Error('Missing platform component')

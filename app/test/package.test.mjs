@@ -223,11 +223,11 @@ test('every platform packs only the listed app files, whatever the output folder
   }
 })
 
-test('component runtimes are excluded from the desktop installer', () => {
+test('the desktop installer bundles Flow and downloads Go separately', () => {
   const config = parse(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'))
   const runtime = config.win.extraResources.find(set => set.to === 'sayhand')
   assert.equal(runtime, undefined)
-  assert.equal(config.extraResources.some(set => set.to === 'momo-flow'), false)
+  assert.deepEqual(config.extraResources.find(set => set.to === 'momo-flow'), { from: 'build/momo-flow', to: 'momo-flow' })
   assert.equal(config.extraResources.some(set => set.to === 'sayhand'), false)
   const shouldSign = WinPackager.prototype.shouldSignFile.bind({ platformSpecificBuildOptions: config.win })
   assert.deepEqual(config.win.signExts, ['!sayhand.exe', '!sayhand.com'])

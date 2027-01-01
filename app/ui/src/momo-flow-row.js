@@ -16,7 +16,7 @@ function FlowManagement({ plugin }) {
   const [confirming, setConfirming] = useState(false)
   const [showConfirm, leaving] = useLinger(confirming, 160)
   const cancel = () => setConfirming(false)
-  const running = plugin.state === 'running' || plugin.state === 'starting' || plugin.error === 'view'
+  const running = plugin.enabled && (plugin.state === 'running' || plugin.state === 'starting' || plugin.error === 'view')
   const label = FLOW_NAME + ' · ' + t('More')
   return h(Fragment, null,
     h('button', {
@@ -29,7 +29,11 @@ function FlowManagement({ plugin }) {
         menu.close()
         void plugin.request('stop')
       } }, t('Stop')) : null,
-      running ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
+      plugin.enabled ? h('button', { type: 'button', role: 'menuitem', onClick: () => {
+        menu.close()
+        void plugin.request('disable')
+      } }, t('Disable')) : null,
+      plugin.enabled ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
       h('button', { type: 'button', role: 'menuitem', className: 'bt-danger', onClick: () => {
         menu.close()
         setConfirming(true)
@@ -47,17 +51,19 @@ function FlowManagement({ plugin }) {
 export function FlowPluginRow({ plugin, readOnly, onOpen }) {
   const { items, command } = useComponents(true)
   const item = items[FLOW_ID]
-  const { installed, busy, state, error, request } = plugin
-  const description = [flowText(FLOW_DESCRIPTION), item?.availableVersion,
-    item?.size && (item.size / 1048576).toFixed(1) + ' MiB'].filter(Boolean).join(' · ')
+  const { installed, enabled, busy, state, error, request } = plugin
+  const description = [flowText(FLOW_DESCRIPTION), installed ? item?.version : item?.availableVersion,
+    !installed && item?.size && (item.size / 1048576).toFixed(1) + ' MiB', installed && !enabled && t('Disabled')].filter(Boolean).join(' · ')
   const install = () => void request(error === 'connection' ? 'status' : 'install')
   return h('div', { 'data-plugin-bundle': FLOW_ID },
     h('div', { className: 'bt-cap-page-item' },
       h('span', { className: 'bt-cap-page-mark', 'aria-hidden': true }, h(FlowMark)),
       h('span', { className: 'bt-cap-page-copy' }, h('strong', null, FLOW_NAME), h('small', { title: description }, description)),
-      installed
+      enabled
         ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', disabled: busy, onClick: onOpen },
           h(ChevronRightIcon), t('Open'))
+        : installed ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly,
+          onClick: () => void request('enable') }, t('Enable'))
         : item && item.state !== 'idle' ? null
         : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: install },
           state === 'installing' ? t('Installing…') : error ? t('Retry') : t('Install')),

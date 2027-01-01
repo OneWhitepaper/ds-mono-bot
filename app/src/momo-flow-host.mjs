@@ -119,15 +119,18 @@ export function createFlowHost({
   onStatus, launch = launchService, prepare, component, distributionOrigin, shell, dialog, clipboard, nativeImage, Notification,
 }) {
   const marker = join(root, 'installed')
+  const disabled = join(root, 'disabled')
   const foldersFile = join(root, 'folders.json')
   let picking = false
-  let installed = existsSync(marker)
-  let status = { installed, state: installed ? 'stopped' : 'uninstalled' }
+  let installed = !component?.status().removed && (existsSync(marker) || component?.isBundled() === true)
+  let enabled = installed && !existsSync(disabled)
+  const idle = () => installed ? (enabled ? 'stopped' : 'disabled') : 'uninstalled'
+  let status = { installed, enabled, state: idle() }
   let service
   let view
   let attached
   let placement
-  let operation
+  let opening = new AbortController()
   let closed = false
   let queue = Promise.resolve()
   let invalidating = false
@@ -186,7 +189,7 @@ export function createFlowHost({
   }
 
   function publish(state, error) {
-    status = error ? { installed, state, error } : { installed, state }
+    status = { installed, enabled, state, ...(error && { error }) }
     onStatus(status)
   }
 
@@ -394,41 +397,71 @@ export function createFlowHost({
     await current?.stop()
   }
 
+  async function prepareRuntime(signal) {
+    if (!component) return prepare?.(signal)
+    // A download can also belong to the component manager. Stop waiting for it
+    // when Flow stops without cancelling that manager's job.
+    const listener = new AbortController()
+    try {
+      const stopped = once(signal, 'abort', { signal: listener.signal }).then(() => signal.throwIfAborted())
+      runtime = await Promise.race([component.ensure(), stopped])
+    } finally {
+      listener.abort()
+    }
+  }
+
   async function run(action, signal) {
-    if (action === 'uninstall' || action === 'stop') {
+    if (action === 'enable') {
+      if (!installed || enabled) return
+      await rm(disabled, { force: true })
+      enabled = true
+      publish(idle())
+      return
+    }
+    if (action === 'uninstall' || action === 'disable' || action === 'stop') {
+      if (action === 'disable') {
+        if (!enabled) return
+        await mkdir(root, { recursive: true, mode: 0o700 })
+        await writeFile(disabled, '', { mode: 0o600 })
+        enabled = false
+      }
       await stop()
       if (action === 'uninstall') {
-        await rm(marker, { force: true })
-        installed = false
-        await component?.remove()
+        try {
+          await component?.remove()
+          await rm(marker, { force: true })
+          installed = enabled = false
+        } finally {
+          if (component?.status().removed) installed = enabled = false
+        }
       }
-      publish(installed ? 'stopped' : 'uninstalled')
+      publish(idle())
       return
     }
     if (action === 'install') {
       if (installed && status.state !== 'error' && (!component || component.directory())) return
       publish('installing')
       if (service) await stop()
-    } else if (!installed || (action === 'show' && !placement)) return
+      if (!installed) await rm(disabled, { force: true })
+    } else if (!enabled || (action === 'show' && !placement)) return
     if (!service) {
       if (action !== 'install') publish('starting')
-      if (component || prepare) {
-        try {
-          if (component) runtime = await component.ensure()
-          else await prepare(signal)
-          signal.throwIfAborted()
-        } catch (error) {
-          if (['paused', 'cancelled'].includes(error.code)) return publish(installed ? 'stopped' : 'uninstalled')
-          return publish(signal.aborted ? installed ? 'stopped' : 'uninstalled' : 'error', signal.aborted ? undefined : 'runtime')
-        }
+      try {
+        signal.throwIfAborted()
+        await prepareRuntime(signal)
+        signal.throwIfAborted()
+      } catch (error) {
+        if (signal.aborted || ['paused', 'cancelled'].includes(error.code)) return publish(idle())
+        return publish('error', 'runtime')
       }
       if (!required.every(name => existsSync(join(runtime, name)))) return publish('error', 'runtime')
       if (action === 'install') {
         await mkdir(join(root, 'data'), { recursive: true, mode: 0o700 })
         signal.throwIfAborted()
         await writeFile(marker, '', { mode: 0o600 })
+        if (!installed) enabled = true
         installed = true
-        publish('stopped')
+        publish(idle())
         return
       }
       let current
@@ -445,7 +478,7 @@ export function createFlowHost({
         const rect = placement
         service = undefined
         disposeView()
-        if (result?.code === 99 && !closed && installed) {
+        if (result?.code === 99 && !closed && enabled) {
           void dispatch(rect ? 'show' : 'start', rect)
           return
         }
@@ -470,28 +503,30 @@ export function createFlowHost({
   function dispatch(action, rect) {
     if (action === 'status' || closed) return Promise.resolve(status)
     if (action === 'hide') return Promise.resolve(hide())
-    if (!['show', 'start', 'install', 'stop', 'uninstall'].includes(action)) throw new Error('Invalid Flow action.')
+    const starts = ['show', 'start', 'install'].includes(action)
+    const stops = ['stop', 'disable', 'uninstall'].includes(action)
+    if (!starts && !stops && action !== 'enable') throw new Error('Invalid Flow action.')
     if (action === 'show') {
+      if (!enabled) return Promise.resolve(status)
       if (![rect?.x, rect?.y, rect?.width, rect?.height].every(Number.isFinite) || rect.width < 1 || rect.height < 1) {
         return Promise.resolve(hide())
       }
       placement = rect
     }
-    if (action === 'stop' || action === 'uninstall') {
+    if (stops) {
       hide()
-      operation?.abort()
-      if (action === 'uninstall') void component?.interrupt('cancelled')
+      opening.abort()
+      opening = new AbortController()
+      if (action === 'uninstall') void component?.interrupt('cancelled').catch(() => {})
     }
     // Placement may change during startup. Only attach at the most recent visible rectangle.
+    const { signal } = opening
     queue = queue.then(async () => {
-      if (closed) return status
-      operation = new AbortController()
+      if (closed || (starts && signal.aborted)) return status
       try {
-        await run(action, operation.signal)
+        await run(action, signal)
       } catch {
-        if (!operation.signal.aborted) publish('error', action === 'install' || action === 'uninstall' ? 'install' : 'startup')
-      } finally {
-        operation = undefined
+        if (!starts || !signal.aborted) publish('error', ['show', 'start', 'stop'].includes(action) ? 'startup' : 'install')
       }
       return status
     })
@@ -503,7 +538,7 @@ export function createFlowHost({
     async enableAfterSignIn(target) {
       // A previous uninstall leaves the profile directory in place. Only carry
       // the user's choice into a new profile when they sign in from Flow.
-      if (!signInFromFlow || closed || !installed) return
+      if (!signInFromFlow || closed || !enabled) return
       signInFromFlow = false
       if (existsSync(target)) return
       await mkdir(join(target, 'data'), { recursive: true, mode: 0o700 })
@@ -512,7 +547,7 @@ export function createFlowHost({
     async close() {
       closed = true
       unsubscribe?.()
-      operation?.abort()
+      opening.abort()
       hide()
       await queue
       await stop()

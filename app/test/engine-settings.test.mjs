@@ -859,11 +859,11 @@ test('shared plugin deep links and repeated navigation select the requested tab 
   assert.equal(tree.props['data-plugin-detail'], undefined)
 })
 
-test('MoMo Flow is installable from Discover and searchable in Installed, with retry on failure', async () => {
+test('MoMo Flow can be installed from Discover and re-enabled from Installed', async () => {
   const { mod } = loadMod(async () => ({ available: true, bundles: [], namespaces: [], indexes: [] }))
   const actions = []
   const props = {
-    flow: { installed: false, state: 'uninstalled', request: action => actions.push(action) },
+    flow: { installed: false, enabled: false, state: 'uninstalled', request: action => actions.push(action) },
     onOpenFlow: () => actions.push('open'),
   }
   const view = createHarness(mod.PluginCenterPlugins, props)
@@ -878,7 +878,7 @@ test('MoMo Flow is installable from Discover and searchable in Installed, with r
   const failed = { ...props, flow: { ...props.flow, state: 'error', error: 'runtime' } }
   assert.match(textOf(row(view.render(failed))), /Could not prepare the MoMo Flow runtime/)
   button(row(view.render(failed)), 'Retry').props.onClick()
-  const installed = { ...props, flow: { ...props.flow, installed: true, state: 'stopped' } }
+  const installed = { ...props, flow: { ...props.flow, installed: true, enabled: true, state: 'stopped' } }
   button(view.render(installed), 'Installed').props.onClick()
   const tree = view.render(installed)
   button(row(tree), 'Open').props.onClick()
@@ -887,7 +887,13 @@ test('MoMo Flow is installable from Discover and searchable in Installed, with r
   assert.equal(row(view.render(installed)), undefined)
   search.props.onChange({ target: { value: 'Flow' } })
   assert.match(textOf(row(view.render(installed))), /MoMo Flow/)
-  assert.deepEqual(actions, ['install', 'install', 'open'])
+  const disabled = { ...installed, flow: { ...installed.flow, enabled: false, state: 'disabled' } }
+  const disabledRow = row(view.render(disabled))
+  assert.match(textOf(disabledRow), /Disabled/)
+  assert.equal(button(disabledRow, 'Open'), undefined)
+  assert.equal(button(row(view.render({ ...disabled, readOnly: true })), 'Enable').props.disabled, true)
+  button(disabledRow, 'Enable').props.onClick()
+  assert.deepEqual(actions, ['install', 'install', 'open', 'enable'])
 })
 
 test('returning to Installed refreshes profile packages after Bot extensions, Discover, and repeated root navigation', async () => {

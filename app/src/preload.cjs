@@ -94,6 +94,8 @@ if (startPage !== undefined) {
       status: () => ipcRenderer.invoke('ds-bot:flow', 'status'),
       install: () => ipcRenderer.invoke('ds-bot:flow', 'install'),
       uninstall: () => ipcRenderer.invoke('ds-bot:flow', 'uninstall'),
+      enable: () => ipcRenderer.invoke('ds-bot:flow', 'enable'),
+      disable: () => ipcRenderer.invoke('ds-bot:flow', 'disable'),
       start: () => ipcRenderer.invoke('ds-bot:flow', 'start'),
       stop: () => ipcRenderer.invoke('ds-bot:flow', 'stop'),
       show: ({ x, y, width, height }) => ipcRenderer.invoke('ds-bot:flow', 'show', { x, y, width, height }),

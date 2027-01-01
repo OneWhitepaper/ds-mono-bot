@@ -15,7 +15,7 @@ import { crc32 } from 'node:zlib'
 import { hostExecutable } from '../src/host-process.mjs'
 import { APP_ID, APPLE_TEAM_ID, COMPUTER_USE_BUNDLE_ID, mockKeychainArgs } from '../src/legacy.mjs'
 import { collectMacAppExecutables, deriveMachOUuid, formatUuid, readMachOUuids } from './macho-uuid.mjs'
-import { readJson, fileHash } from '../src/distribution/files.mjs'
+import { componentVersion, readJson, fileHash } from '../src/distribution/files.mjs'
 
 const EXPECTED_MAC_HELPER_SUFFIXES = [' Helper', ' Helper (GPU)', ' Helper (Plugin)', ' Helper (Renderer)']
 
@@ -67,6 +67,10 @@ if (!existsSync(executable)) {
   process.exit(2)
 }
 
+const componentPackages = join(root, '.build', 'component-packages')
+const componentIndex = await readJson(join(componentPackages, 'components.json'))
+const componentEntry = id => componentIndex?.artifacts?.find(row => row.id === id && row.arch === process.arch && row.platform === process.platform)
+
 // The Office payload sits next to the asar as extraResources, and the LibreOffice Kit CLI is a
 // plain file in the unpacked tree; without them the app's Office skills and tools cannot run.
 {
@@ -91,17 +95,16 @@ if (!existsSync(executable)) {
     join(unpacked, 'node_modules', '@jitl', 'quickjs-ffi-types', 'package.json'),
   ]
   const missing = required.filter((entry) => !existsSync(join(resources, entry)))
-  for (const directory of ['sayhand', 'momo-flow']) {
-    if (existsSync(join(resources, directory))) throw new Error('Unexpected bundled component ' + directory)
-  }
-  const packages = fileURLToPath(new URL('../.build/component-packages/', import.meta.url))
-  const index = await readJson(join(packages, 'components.json'))
+  if (existsSync(join(resources, 'sayhand'))) throw new Error('Unexpected bundled component sayhand')
   const ids = windows && process.arch === 'x64' ? ['momo-flow', 'momo-go'] : ['momo-flow']
   for (const id of ids) {
-    const entry = index?.artifacts?.find(row => row.id === id && row.arch === process.arch && row.platform === process.platform)
-    if (!entry || await fileHash(join(packages, basename(entry.path))) !== entry.sha256) {
+    const entry = componentEntry(id)
+    if (!entry || await fileHash(join(componentPackages, basename(entry.path))) !== entry.sha256) {
       throw new Error('Missing or invalid component package ' + id)
     }
+  }
+  if (await componentVersion('momo-flow', join(resources, 'momo-flow')) !== componentEntry('momo-flow').version) {
+    throw new Error('Missing or incomplete bundled MoMo Flow runtime')
   }
   // The native helper has its own MoMo identity and Developer ID signature.
   if (process.platform === 'darwin') {
@@ -366,6 +369,7 @@ function runInHost(app, what, script, timeout) {
 }
 
 function checkDistribution(app) {
+  const { version, tree, unpacked } = componentEntry('momo-flow')
   runInHost(app, 'component distribution', `
     const { dirname } = require('node:path')
     const { pathToFileURL } = require('node:url')
@@ -374,6 +378,9 @@ function checkDistribution(app) {
     import(distribution).then(({ loadDistribution }) => {
       const config = loadDistribution({ isPackaged: true }, here)
       assert.ok(config.key, 'missing component verification key')
+      const { build, ...bundled } = config.bundledFlow
+      assert.ok(Number.isSafeInteger(build) && build > 0, 'missing bundled Flow build number')
+      assert.deepEqual(bundled, ${JSON.stringify({ version, tree, unpacked })})
       if (process.env.MOMO_DISTRIBUTION_RELEASE === '1') assert.equal(new URL(config.origin).protocol, 'https:')
       if (process.platform === 'win32' && process.arch === 'x64') assert.match(config.goExecutable, /^[a-f0-9]{64}$/)
       assert.equal(typeof appRequire('tar').extract, 'function')

@@ -2139,7 +2139,7 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     delete sandbox.dsBotApp
   })
 
-  await t.test('Flow installation publishes one rail entry and removing Flow returns to the same chat', async () => {
+  await t.test('the Flow rail entry tracks enablement and disabling an open canvas returns to the same chat', async () => {
     const previousSession = shownId
     let publish
     let initial
@@ -2149,8 +2149,8 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     } }
     tree = render()
     assert.equal(tool('momo-flow'), undefined)
-    publish({ installed: true, state: 'stopped' })
-    initial({ installed: false, state: 'uninstalled' })
+    publish({ installed: true, enabled: true, state: 'stopped' })
+    initial({ installed: false, enabled: false, state: 'uninstalled' })
     await tick()
     tree = render()
     assert.deepEqual(railTools().map(node => node.props['data-tool']), ['conversations', 'sayhand', 'automations', 'plugins', 'library', 'momo-flow', 'settings'])
@@ -2166,12 +2166,18 @@ test('App keeps drawer focus and routes Agent transcripts without duplicate head
     tree = render()
     assert.equal(tool('momo-flow').props['aria-label'], 'MoMo Flow')
     pressTool('momo-flow')
-    publish({ installed: false, state: 'uninstalled' })
+    publish({ installed: true, enabled: false, state: 'disabled' })
     tree = render()
     assert.equal(tool('momo-flow'), undefined)
     assert.equal(panel(), undefined)
     assert.equal(chatSeat().props.hidden, false)
     assert.equal(shownId, previousSession)
+    publish({ installed: true, enabled: true, state: 'stopped' })
+    tree = render()
+    assert.equal(tool('momo-flow').props['aria-current'], undefined)
+    publish({ installed: false, enabled: false, state: 'uninstalled' })
+    tree = render()
+    assert.equal(tool('momo-flow'), undefined)
     delete sandbox.dsBotApp
     tree = render()
     assert.equal(publish, null)

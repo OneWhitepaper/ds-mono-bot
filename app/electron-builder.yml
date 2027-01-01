@@ -48,6 +48,8 @@ extraResources:
     to: LICENSE
   - from: ../NOTICE
     to: NOTICE
+  - from: build/momo-flow
+    to: momo-flow
   - from: build/runtime/primary-runtime
     to: primary-runtime
   - from: build/runtime/office-skills

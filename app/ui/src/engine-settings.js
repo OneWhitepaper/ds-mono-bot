@@ -3541,7 +3541,8 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
   const activeLang = language()
   const mounted = useRef(true)
   const centerActive = center?.active ?? true
-  const flowEnabled = center?.flow?.installed === true
+  const flowInstalled = center?.flow?.installed === true
+  const flowEnabled = center?.flow?.enabled === true
   const scrollSelector = center ? '.dsb-plugin-center-scroll' : '.bt-settings-scroll'
   useEffect(() => {
     mounted.current = true
@@ -4282,7 +4283,7 @@ export function PluginsSettingsPage({ readOnly = false, subTarget = null, jump =
     return matches(title, description, bundle.name)
   }
   const visibleInstalled = installedBundles.filter(matchesBundle)
-  const visibleFlow = flowEnabled && matches(FLOW_NAME, FLOW_DESCRIPTION, flowText(FLOW_DESCRIPTION))
+  const visibleFlow = flowInstalled && matches(FLOW_NAME, FLOW_DESCRIPTION, flowText(FLOW_DESCRIPTION))
   const shownOptional = primaryOptional.length === 0
     ? moreOptional
     : [...primaryOptional, ...moreOptional.filter(bundle => showMoreOptional || search || bundle.name === requestedBundle)]

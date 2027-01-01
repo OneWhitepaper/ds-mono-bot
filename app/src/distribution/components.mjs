@@ -42,10 +42,11 @@ export function createComponentStore({ profile, cache, bundled, config, desktop,
     const removed = join(root, 'removed.json')
     const goDirectory = join(profile, 'sayhand', 'native', 'app')
     const available = supported(id)
-    let status = { id, available, ...empty }
+    let status = { id, available, ...empty, removed: existsSync(removed) }
     let task
     let interrupted
     let legacy
+    let builtIn
     let previous
     let active
     let trial = false
@@ -73,24 +74,36 @@ export function createComponentStore({ profile, cache, bundled, config, desktop,
     }
 
     function describe() {
-      const local = active ?? legacy
+      const local = active ?? legacy ?? builtIn
       const localVersion = local?.entry.version
       const update = !!latest && !!local && (isNewer(latest.version, localVersion) ||
         (latest.version === localVersion && latest.build > (local.entry.build ?? 0) && latest.tree !== local.entry.tree &&
           !(local.path === goDirectory && latest.goExecutable === local.entry.goExecutable)))
       emit({
         version: localVersion, availableVersion: latest?.version, size: latest?.size,
-        disk: (active?.entry.unpacked ?? 0) + (previous?.entry.unpacked ?? 0) || legacy?.entry.unpacked,
+        disk: (active?.entry.unpacked ?? 0) + (previous?.entry.unpacked ?? 0) || local?.entry.unpacked,
         canUpdate: update, removed: existsSync(removed),
       })
     }
 
+    async function bundledRuntime(signal) {
+      const path = bundled[id]
+      if (!path) return null
+      const version = await componentVersion(id, path)
+      if (!version) return null
+      // The desktop's code signing can change binaries after the component archive is built.
+      const shipped = id === 'momo-flow' && config?.bundledFlow
+      const entry = shipped?.version === version ? shipped : { version, ...await inventory(path, signal) }
+      return { path, entry }
+    }
+
     async function initialize() {
       if (!available) return
+      const wasRemoved = status.removed
       const record = await readJson(current)
-      active = receipt(record?.active)
+      active = wasRemoved ? null : receipt(record?.active)
       trial = !!active && record.trial === true
-      previous = receipt(record?.previous)
+      previous = wasRemoved ? null : receipt(record?.previous)
       if (!active && previous) {
         active = previous
         previous = null
@@ -104,18 +117,13 @@ export function createComponentStore({ profile, cache, bundled, config, desktop,
           interrupted.total = state.total
         }
       }
-      if (!active && id === 'momo-go' && !existsSync(removed)) {
+      if (!active && id === 'momo-go' && !wasRemoved) {
         const unpacked = await existingGoFiles(goDirectory, config?.goExecutable)
         if (unpacked) legacy = { path: goDirectory, entry: { version: sayHandVersion, unpacked, goExecutable: config.goExecutable } }
       }
-      if (!active && !legacy && bundled[id] && !existsSync(removed)) {
-        const path = bundled[id]
-        const version = await componentVersion(id, path)
-        if (version && (id === 'momo-go' || existsSync(join(profile, 'momo-flow', 'installed')))) {
-          legacy = { path, entry: { version, ...await inventory(path) } }
-        }
-      }
-      if (record && (!record.active || active)) await cleanup()
+      if (!legacy && !wasRemoved) builtIn = await bundledRuntime()
+      if (id === 'momo-flow' && builtIn && interrupted?.action === 'install') await interrupt('cancelled')
+      if (wasRemoved || (record && (!record.active || active))) await cleanup()
       describe()
       if (interrupted) {
         const total = interrupted.total || 0
@@ -159,15 +167,8 @@ export function createComponentStore({ profile, cache, bundled, config, desktop,
       }
       if (legacy?.path === goDirectory && !await existingGoFiles(goDirectory, legacy.entry.goExecutable)) legacy = null
       if (legacy) return legacy.path
-      const path = bundled[id]
-      if (path) {
-        const version = await componentVersion(id, path)
-        if (version) {
-          legacy = { path, entry: { version, ...await inventory(path, signal) } }
-          return path
-        }
-      }
-      return null
+      builtIn = await bundledRuntime(signal)
+      return builtIn?.path ?? null
     }
 
     function select(entries) {
@@ -202,7 +203,7 @@ export function createComponentStore({ profile, cache, bundled, config, desktop,
       const { entries, envelope } = await getCatalog(config, fetch, signal)
       const entry = select(entries)
       if (!entry) throw failure('unavailable')
-      if (action === 'update' && !status.canUpdate) return active?.path ?? legacy?.path
+      if (action === 'update' && !status.canUpdate) return directory()
       if (interrupted.sha256 !== entry.sha256) await discardPartial()
       interrupted = { action, paused: false, sha256: entry.sha256, total: entry.size }
       await saveJson(pending, interrupted)
@@ -250,7 +251,9 @@ export function createComponentStore({ profile, cache, bundled, config, desktop,
     }
 
     function ensure(action = 'install') {
-      if (closed || !available || !actions.includes(action)) return Promise.reject(failure('unavailable'))
+      if (closed || !available || !actions.includes(action) || (action !== 'install' && existsSync(removed))) {
+        return Promise.reject(failure('unavailable'))
+      }
       if (task) return task.done
       if (interrupted?.paused && action === 'install') return Promise.reject(failure('paused'))
       const controller = new AbortController()
@@ -285,12 +288,15 @@ export function createComponentStore({ profile, cache, bundled, config, desktop,
       if (!active || !trial) return false
       await restorePrevious()
       emit({ state: 'error', error: 'startup', action: 'install' })
-      return !!active
+      return !!(active ?? builtIn)
     }
+
+    const directory = () => active?.path ?? legacy?.path ?? builtIn?.path
 
     return {
       status: () => status, initialize, select, ensure, interrupt, rollback,
-      directory: () => active?.path ?? legacy?.path,
+      directory,
+      isBundled: () => Boolean(builtIn),
       legacyExecutable: path => path === goDirectory ? legacy?.entry.goExecutable : undefined,
       resumeAction() {
         const action = interrupted?.action ?? status.action ?? 'install'
@@ -310,11 +316,11 @@ export function createComponentStore({ profile, cache, bundled, config, desktop,
           if (previous?.entry.goExecutable) await removeGoFiles(goDirectory, previous.entry.goExecutable)
         }
         await saveJson(removed, true)
-        await rm(current, { force: true })
-        active = previous = legacy = null
+        active = previous = legacy = builtIn = null
         trial = false
-        await cleanup()
         describe()
+        await rm(current, { force: true })
+        await cleanup()
         emit(empty)
       },
       checkError(error) {

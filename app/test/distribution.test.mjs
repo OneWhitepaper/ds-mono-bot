@@ -216,6 +216,107 @@ test('a restarted desktop finishes an interrupted plugin install and registers F
   assert.equal((await flow.dispatch('status')).installed, false)
 })
 
+test('bundled Flow opens offline and preserves disable and uninstall across restarts and desktop upgrades', async t => {
+  const { open, release, root } = await fixture(t)
+  await release('2.2.0')
+  await release('2.3.0')
+  const profile = join(root, 'account')
+  const data = join(profile, id, 'data')
+  const launched = []
+  async function launchDesktop(version, account = profile) {
+    const runtime = join(root, version)
+    const store = await open({ profile: account, bundled: { [id]: runtime }, fetch: () => assert.fail('Flow should work offline') })
+    const component = store.get(id)
+    const host = createFlowHost({
+      root: join(account, id), component, onStatus() {},
+      async launch(_root, directory) {
+        const { promise, resolve } = Promise.withResolvers()
+        launched.push(directory)
+        return { stop: resolve, finished: promise }
+      },
+    })
+    t.after(() => host.close())
+    return { ...host, component, shutdown: async () => { await host.close(); await store.close() } }
+  }
+
+  const first = await launchDesktop('2.2.0')
+  const ready = { installed: true, enabled: true, state: 'stopped' }
+  const disabled = { installed: true, enabled: false, state: 'disabled' }
+  const uninstalled = { installed: false, enabled: false, state: 'uninstalled' }
+  assert.deepEqual(await first.dispatch('status'), ready)
+  assert.deepEqual(launched, [])
+  assert.equal((await first.dispatch('start')).state, 'running')
+  assert.deepEqual(launched, [join(root, '2.2.0')])
+  await mkdir(data, { recursive: true })
+  await writeFile(join(data, 'project.json'), '{"canvas":"saved"}')
+  await writeFile(join(data, 'settings.json'), '{"theme":"light"}')
+  assert.deepEqual(await first.dispatch('disable'), disabled)
+  await first.shutdown()
+
+  const updated = await launchDesktop('2.3.0')
+  assert.equal(updated.component.status().version, '2.3.0')
+  assert.deepEqual(await updated.dispatch('status'), disabled)
+  assert.deepEqual(await updated.dispatch('start'), disabled)
+  assert.deepEqual(launched, [join(root, '2.2.0')])
+  assert.deepEqual(await updated.dispatch('enable'), ready)
+  assert.equal((await updated.dispatch('start')).state, 'running')
+  assert.equal(launched.at(-1), join(root, '2.3.0'))
+  await updated.dispatch('disable')
+  assert.deepEqual(await updated.dispatch('uninstall'), uninstalled)
+  await updated.shutdown()
+
+  // A stale registration file cannot override the persisted uninstall choice.
+  await writeFile(join(profile, id, 'installed'), '')
+  const restarted = await launchDesktop('2.3.0')
+  assert.deepEqual(await restarted.dispatch('status'), uninstalled)
+  assert.equal(restarted.component.directory(), undefined)
+  assert.deepEqual(await restarted.dispatch('enable'), uninstalled)
+  assert.deepEqual(await restarted.dispatch('start'), uninstalled)
+  const another = join(root, 'another-account')
+  const pending = join(another, 'components', id, 'pending.json')
+  await saveJson(pending, { action: 'install', paused: true })
+  const other = await launchDesktop('2.3.0', another)
+  assert.deepEqual(await other.dispatch('status'), ready)
+  assert.equal(other.component.status().state, 'idle')
+  assert.equal((await other.dispatch('start')).state, 'running')
+  await assert.rejects(readFile(pending), { code: 'ENOENT' })
+  assert.deepEqual(await restarted.dispatch('install'), ready)
+  assert.equal((await restarted.dispatch('start')).state, 'running')
+  assert.equal(await readFile(join(data, 'project.json'), 'utf8'), '{"canvas":"saved"}')
+  assert.equal(await readFile(join(data, 'settings.json'), 'utf8'), '{"theme":"light"}')
+})
+
+test('bundled Flow compares signed updates by build and digest and uninstalls the independent copy', async t => {
+  const { open, publish, release, root, config } = await fixture(t)
+  const original = await release('2.2.0')
+  const directory = join(root, original.version)
+  const { version, tree, unpacked } = original
+  const store = await open({ bundled: { [id]: directory }, config: { ...config, bundledFlow: { version, tree, unpacked, build: 5 } } })
+  const component = store.get(id)
+  // Installer signing can alter the executable's bytes without changing the build.
+  await writeFile(join(directory, flowFiles[0]), 'signed executable')
+  await publish([{ ...original, build: 6 }])
+  assert.equal((await store.check())[id].canUpdate, false)
+  await publish([{ ...original, tree: 'a'.repeat(64), build: 4 }])
+  assert.equal((await store.check())[id].canUpdate, false)
+  await publish([{ ...original, tree: 'a'.repeat(64), build: 6 }])
+  assert.equal((await store.check())[id].canUpdate, true)
+
+  await release('2.3.0')
+  const downloaded = await component.ensure('update')
+  assert.notEqual(downloaded, directory)
+  assert.equal(await component.rollback(), true)
+  assert.equal(component.directory(), directory)
+  const installed = await component.ensure('update')
+  await component.confirm()
+  await component.remove()
+  assert.equal(component.status().removed, true)
+  await assert.rejects(readdir(downloaded), { code: 'ENOENT' })
+  await assert.rejects(readdir(installed), { code: 'ENOENT' })
+  await assert.rejects(component.ensure('repair'), { code: 'unavailable' })
+  assert.equal(await component.ensure('install'), directory)
+})
+
 test('macOS and Debian select their own verified assets from the same signed catalog', async t => {
   const { root, config, metadata, privateKey } = await fixture(t)
   const current = '0.4.7'

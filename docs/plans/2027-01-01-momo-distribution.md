@@ -2,12 +2,14 @@
 
 ## Desktop and components
 
-The desktop installer ships the Bot and Agent interfaces. The first visit to
-MoMo Go starts an install on Windows x64 (Windows 10 build 19041 or later,
-WebView2). Flow offers installation in the plugin center. The existing Flow
-registration is per account. Its navigation entry appears after verification
-and activation. A registered profile from an earlier desktop can fetch a
-missing runtime when opened.
+The desktop installer ships the Bot and Agent interfaces and the complete
+MoMo Flow runtime. Flow is enabled by default per account and starts locally
+when opened. The plugin center can disable, enable, uninstall and reinstall
+Flow. A disabled or uninstalled profile keeps that preference after a desktop
+update. A registered profile without a bundled or downloaded runtime can fetch
+one when opened. The built-in runtime completes a pending first install without
+resuming that download. The first visit to MoMo Go starts an install on Windows
+x64 (Windows 10 build 19041 or later, WebView2).
 
 Settings → Downloads and components uses the same main-process jobs as both
 entry points. Pages subscribe to snapshots. Navigation detaches views. Only
@@ -33,7 +35,8 @@ check, manual download links and component manager. Stable clients see
 stable versions. The alpha track accepts stable and prerelease versions.
 Nightly clients receive their own builds and compatible stable assets.
 A same-version component rebuild with a different tree and higher build
-number is eligible for an update. Windows and AppImage use the existing
+number is eligible for an update. The desktop carries the Flow archive's tree
+digest and build number for comparison with the signed catalog. Windows and AppImage use the existing
 installer flow with the signed whole-file checksum. macOS keeps its zip
 verification, native signature check and staged swap. Debian packages use
 the signed download URL.
@@ -56,8 +59,10 @@ when offline. `pending.json` stores the interrupted action and byte identity.
 
 Flow's projects, permissions, data and custom tools remain under their existing
 account paths. Go provisions its known program files alongside existing settings.
-Uninstall removes the managed runtime and matching shipped files. The user
-can reinstall from the verified cache. The host keeps the wake preference
+Uninstall removes the account's managed runtime and matching legacy Go files.
+The shared Flow files travel with the desktop installer and support offline
+reinstallation. Downloads can also be reinstalled from the verified cache.
+The host keeps the wake preference
 and suppresses automatic startup of an explicitly removed Go installation.
 
 The release builder applies the Flow adaptations to a disposable checkout.

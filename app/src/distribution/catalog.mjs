@@ -10,7 +10,7 @@ export function failure(code) {
   return Object.assign(new Error('Distribution: ' + code), { code })
 }
 
-export function trustConfig({ origin = defaultOrigin, publicKey, goExecutable, nightly = false }, { development = false } = {}) {
+export function trustConfig({ origin = defaultOrigin, publicKey, goExecutable, bundledFlow, nightly = false }, { development = false } = {}) {
   const url = new URL(origin)
   const local = development && url.protocol === 'http:' && url.hostname === '127.0.0.1'
   if (url.origin !== origin || (!local && url.protocol !== 'https:')) throw failure('origin')
@@ -18,7 +18,10 @@ export function trustConfig({ origin = defaultOrigin, publicKey, goExecutable, n
   const key = createPublicKey({ key: Buffer.from(publicKey, 'base64'), format: 'der', type: 'spki' })
   if (key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw failure('configuration')
   if (goExecutable && !/^[a-f0-9]{64}$/u.test(goExecutable)) throw failure('configuration')
-  return { origin, publicKey, key, goExecutable, nightly: nightly === true }
+  if (bundledFlow && (!parseVersion(bundledFlow.version) || !/^[a-f0-9]{64}$/u.test(bundledFlow.tree) ||
+      !Number.isSafeInteger(bundledFlow.unpacked) || bundledFlow.unpacked <= 0 ||
+      !Number.isSafeInteger(bundledFlow.build) || bundledFlow.build < 1)) throw failure('configuration')
+  return { origin, publicKey, key, goExecutable, bundledFlow, nightly: nightly === true }
 }
 
 export function artifactUrl(origin, path) {

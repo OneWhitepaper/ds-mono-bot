@@ -1219,7 +1219,7 @@ export function App({ initialTeam } = {}) {
     onInbox: () => { if (!inboxOpen) openInbox(); else closeDrawer() },
     onPlugins: openPluginCenter,
     onLibrary: () => { if (currentTool !== 'library') openLibrary(); else closeDrawer() },
-    onFlow: flow?.installed ? openFlow : undefined,
+    onFlow: flow?.enabled ? openFlow : undefined,
   }),
   drawerOpen ? h('div', { className: 'dsb-drawer-scrim', 'aria-hidden': true, onClick: () => closeDrawer({ restoreFocus: true }) }) : null,
   inClassicMode
@@ -1270,7 +1270,7 @@ export function App({ initialTeam } = {}) {
     inboxOpen ? h('div', { className: 'dsb-inbox-page', ref: setInboxPage }) : null,
     fullPageOpen ? h(SlotEntryView, {
       name: MAIN_PANEL_SLOT, entry: sidebarPanel,
-      owner: flowOpen ? { plugin: flow, covered: !flow?.installed || fullPageCovered } : { covered: fullPageCovered },
+      owner: flowOpen ? { plugin: flow, covered: !flow?.enabled || fullPageCovered } : { covered: fullPageCovered },
     }) : sidebarPanel ? h(ChatErrorBoundary, { name: 'sidebar-panel', resetKey: sidebarPanel.key, variant: 'pane', actions },
       h(SidebarMainPanel, { entry: sidebarPanel, onClose: closeSidebarPanel })) : null,
     libraryOpen || libraryVisited ? h(ChatErrorBoundary, { name: 'library', resetKey: libraryOpen, variant: 'pane', actions, onRetry: LazyLibraryPage.reset },

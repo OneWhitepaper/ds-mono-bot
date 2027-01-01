@@ -1,19 +1,22 @@
 # MoMo Flow desktop plugin
 
-The desktop plugin catalog offers MoMo Flow in Discover. Installing enables a main
-panel and a navigation button just below Library for this MoMo account. Opening
-the panel starts the workspace on demand. Switching panels detaches its view so
-the current canvas and in-flight work survive a visit to chat. Stopping closes
-the view and its local service. Uninstall also removes the registration, keeping
-projects and settings available for a later install.
+The desktop installer includes MoMo Flow and enables its navigation button just
+below Library by default. Opening the panel starts the local workspace, including
+on an offline first launch. Switching panels detaches its view so the current
+canvas and in-flight work survive a visit to chat. Disabling Flow stops its
+service and hides its navigation entry. The plugin remains in Installed, where
+the user can enable it again. Uninstall removes the registration and any
+separately installed runtime while preserving projects and settings. Discover
+can reinstall Flow from the desktop bundle. The disabled and uninstalled
+choices are saved per MoMo account and carried across desktop upgrades.
 
 ## Distribution
 
 Build the pinned MIT-licensed application from the `plugins/Toonflow-app` Git
 submodule (fetch the exact commit if absent), using the matching
-Bun executable on the target OS and architecture. Bundle the web app, server,
-nodes, tools, extensions, panels, MCP support and skills in a platform-specific
-component archive. Include the upstream source archive, license and dependency
+Bun executable on the target OS and architecture. Ship the web app, server,
+nodes, tools, extensions, panels, MCP support and skills inside the installer
+and in a platform-specific component archive. Include the upstream source archive, license and dependency
 notices. Apply the patches and Vue components from `app/flow` to a disposable
 checkout and use the same MoMo Flow icon as the desktop catalog. Fingerprint
 the patches, components, logo, host and build script for reproducible rebuilds.
@@ -81,7 +84,8 @@ native preload. Access to the site follows Toonflow's own authentication rules.
 
 On navigation or reload discard stale placement requests. On service failure
 close the view and present retry. On account change or exit close the view and
-stop the process. Install verifies the signed runtime before recording success.
+stop the process. Downloads are verified against the signed catalog before the
+runtime is registered. The packaged runtime is checked for completeness.
 
 An upgrade identifies bundled MoMo Flow 2.1.0 tools by file digest, including after
 a restore or downgrade. Tools the user edited, removed or installed separately
@@ -89,8 +93,9 @@ stay as they are.
 
 ## Acceptance
 
-Verify discover, install, open, project creation, canvas editing, navigation
-away and back, restart with saved data, retry, stop and uninstall. Check zoomed
+Verify the first offline open, project creation, canvas editing, navigation
+away and back, retry, stop, disable and re-enable, uninstall and offline
+reinstall. Check that restart and upgrade preserve projects and user choices. Check zoomed
 placement, hidden views, concurrent opens, closed windows and port collisions.
 Run integration checks with disposable data and without provider credentials.
 Check signed-out, connected, expired and offline states, balance refresh,

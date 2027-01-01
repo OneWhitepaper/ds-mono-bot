@@ -15,18 +15,18 @@ export function useFlowPlugin(openAccount) {
   const revision = useRef(0)
   const request = useCallback(async (action, rect) => {
     const current = ++revision.current
-    const management = action === 'install' || action === 'uninstall' || action === 'stop'
+    const management = ['install', 'uninstall', 'enable', 'disable', 'stop'].includes(action)
     if (management) setPending(true)
     try {
       const result = await bridge[action](rect)
       // A lifecycle event can arrive before an older status or placement reply.
       if (revision.current === current && action !== 'hide') {
         setStatus(previous => previous?.state === result.state && previous.error === result.error
-          && previous.installed === result.installed ? previous : result)
+          && previous.installed === result.installed && previous.enabled === result.enabled ? previous : result)
       }
     } catch {
       if (revision.current === current) {
-        setStatus(previous => ({ installed: previous?.installed === true, state: 'error', error: 'connection' }))
+        setStatus(previous => ({ ...previous, state: 'error', error: 'connection' }))
       }
     } finally {
       if (management) setPending(false)
@@ -47,12 +47,13 @@ export function useFlowPlugin(openAccount) {
   useEffect(() => bridge?.onOpenAccount?.(openAccount), [bridge, openAccount])
 
   const installed = status?.installed === true
+  const enabled = status?.enabled === true
   useLayoutEffect(() => {
-    if (installed) return slots.register({ name: MAIN_PANEL_SLOT, key: FLOW_ID, pluginId: FLOW_ID }, FlowPage)
-  }, [installed])
+    if (enabled) return slots.register({ name: MAIN_PANEL_SLOT, key: FLOW_ID, pluginId: FLOW_ID }, FlowPage)
+  }, [enabled])
   if (!bridge) return null
   const busy = !status || pending || status.state === 'installing'
-  return { ...status, installed, busy, request }
+  return { ...status, installed, enabled, busy, request }
 }
 
 export function FlowPage({ plugin, covered }) {

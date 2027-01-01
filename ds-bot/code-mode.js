@@ -27,7 +27,12 @@ export const {
   inject,
   Config,
   VALID_CODE_MODES,
-  apply,
   createFallbackRegistry,
   renderDeltaBindings,
 } = implementation
+
+export function apply(ctx, config, scopeOptions) {
+  const executor = implementation.apply(ctx, config, scopeOptions)
+  // Cordis interprets a plugin return value as a cleanup effect.
+  return scopeOptions === undefined ? undefined : executor
+}
